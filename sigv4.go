@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"hash"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"sort"
@@ -82,46 +83,59 @@ func verifyRequest(r *http.Request, cfg config) error {
 		}
 	}
 
-	canonicalHeaders, err := canonicalHeaders(r, signedHeaders)
-	if err != nil {
-		return err
-	}
 	canonicalQuery, err := canonicalQueryString(r.URL)
 	if err != nil {
 		return errInvalidAuth
 	}
-	canonicalRequest := strings.Join([]string{
-		r.Method,
-		canonicalURI(r.URL),
-		canonicalQuery,
-		canonicalHeaders,
-		strings.Join(signedHeaders, ";"),
-		payloadHash,
-	}, "\n")
-
 	scope := strings.Join(credentialParts[1:], "/")
-	requestHash := sha256.Sum256([]byte(canonicalRequest))
-	stringToSign := strings.Join([]string{
-		"AWS4-HMAC-SHA256",
-		amzDate,
-		scope,
-		hex.EncodeToString(requestHash[:]),
-	}, "\n")
 	signingKey := deriveSigningKey(cfg.secretKey, credentialParts[1], cfg.region, "s3")
-	expected := hmacSHA256(signingKey, []byte(stringToSign))
 	provided, err := hex.DecodeString(params["Signature"])
-	if err != nil || !hmac.Equal(expected, provided) {
+	if err != nil {
 		return errAuth
 	}
-	return nil
+
+	canonicalHosts := []string{r.Host}
+	if hostname, _, err := net.SplitHostPort(r.Host); err == nil {
+		canonicalHosts = append(canonicalHosts, hostname)
+	}
+	for _, host := range canonicalHosts {
+		canonicalHeaders, err := canonicalHeadersWithHost(r, signedHeaders, host)
+		if err != nil {
+			return err
+		}
+		canonicalRequest := strings.Join([]string{
+			r.Method,
+			canonicalURI(r.URL),
+			canonicalQuery,
+			canonicalHeaders,
+			strings.Join(signedHeaders, ";"),
+			payloadHash,
+		}, "\n")
+		requestHash := sha256.Sum256([]byte(canonicalRequest))
+		stringToSign := strings.Join([]string{
+			"AWS4-HMAC-SHA256",
+			amzDate,
+			scope,
+			hex.EncodeToString(requestHash[:]),
+		}, "\n")
+		expected := hmacSHA256(signingKey, []byte(stringToSign))
+		if hmac.Equal(expected, provided) {
+			return nil
+		}
+	}
+	return errAuth
 }
 
 func canonicalHeaders(r *http.Request, names []string) (string, error) {
+	return canonicalHeadersWithHost(r, names, r.Host)
+}
+
+func canonicalHeadersWithHost(r *http.Request, names []string, host string) (string, error) {
 	var out strings.Builder
 	for _, name := range names {
 		value := ""
 		if name == "host" {
-			value = r.Host
+			value = host
 		} else if name == "content-length" && r.ContentLength >= 0 {
 			value = strconv.FormatInt(r.ContentLength, 10)
 		} else {

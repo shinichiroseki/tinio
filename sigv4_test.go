@@ -33,6 +33,20 @@ func TestVerifyRequestAcceptsCurl776EmptyPayload(t *testing.T) {
 	}
 }
 
+func TestVerifyRequestAcceptsCurl776HostWithoutPort(t *testing.T) {
+	cfg := config{accessKey: "test-access", secretKey: "test-secret", region: "us-east-1"}
+	req := httptest.NewRequest(http.MethodPut, "http://example.test:9000/test-bucket", http.NoBody)
+	req.ContentLength = 0
+	requestHost := req.Host
+	req.Host = "example.test"
+	signTestRequestWithPayloadHeader(req, cfg, false)
+	req.Host = requestHost
+
+	if err := verifyRequest(req, cfg); err != nil {
+		t.Fatalf("curl 7.76-style signature with omitted host port rejected: %v", err)
+	}
+}
+
 func TestVerifyRequestRejectsMissingPayloadHashForBody(t *testing.T) {
 	cfg := config{accessKey: "test-access", secretKey: "test-secret", region: "us-east-1"}
 	req := httptest.NewRequest(http.MethodPut, "http://example.test/test-bucket/key", strings.NewReader("payload"))

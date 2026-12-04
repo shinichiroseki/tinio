@@ -181,7 +181,9 @@ An HTTP `200 OK` response means the bucket was created. The example bucket
 name must follow S3 bucket naming rules. If the bucket already exists, the
 server responds with `BucketAlreadyOwnedByYou`. Older curl releases such as
 7.76 may omit `x-amz-content-sha256` for an empty request body; Tinio accepts
-that legacy form only when the request has no body.
+that legacy form only when the request has no body. Curl 7.76.1 also omits a
+non-default port from the signed `host` value; Tinio accepts that form as well
+as the port-qualified host used by other clients.
 
 To stop and remove the container without deleting stored objects:
 
