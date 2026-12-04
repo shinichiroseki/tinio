@@ -22,6 +22,27 @@ func TestVerifyRequestSigV4(t *testing.T) {
 	}
 }
 
+func TestVerifyRequestAcceptsCurl776EmptyPayload(t *testing.T) {
+	cfg := config{accessKey: "test-access", secretKey: "test-secret", region: "us-east-1"}
+	req := httptest.NewRequest(http.MethodPut, "http://example.test/test-bucket", http.NoBody)
+	req.ContentLength = 0
+	signTestRequestWithPayloadHeader(req, cfg, false)
+
+	if err := verifyRequest(req, cfg); err != nil {
+		t.Fatalf("curl 7.76-style signature rejected: %v", err)
+	}
+}
+
+func TestVerifyRequestRejectsMissingPayloadHashForBody(t *testing.T) {
+	cfg := config{accessKey: "test-access", secretKey: "test-secret", region: "us-east-1"}
+	req := httptest.NewRequest(http.MethodPut, "http://example.test/test-bucket/key", strings.NewReader("payload"))
+	signTestRequestWithPayloadHeader(req, cfg, false)
+
+	if err := verifyRequest(req, cfg); err != errInvalidAuth {
+		t.Fatalf("expected invalid auth for a body without payload hash, got %v", err)
+	}
+}
+
 func TestVerifyRequestRejectsChangedPayload(t *testing.T) {
 	cfg := config{accessKey: "test-access", secretKey: "test-secret", region: "us-east-1"}
 	req := httptest.NewRequest(http.MethodPut, "http://example.test/test-bucket/key", strings.NewReader("payload"))
@@ -38,6 +59,10 @@ func TestVerifyRequestRejectsChangedPayload(t *testing.T) {
 }
 
 func signTestRequest(req *http.Request, cfg config) {
+	signTestRequestWithPayloadHeader(req, cfg, true)
+}
+
+func signTestRequestWithPayloadHeader(req *http.Request, cfg config, includePayloadHeader bool) {
 	now := time.Now().UTC()
 	date := now.Format("20060102")
 	amzDate := now.Format("20060102T150405Z")
@@ -46,8 +71,11 @@ func signTestRequest(req *http.Request, cfg config) {
 	hash := sha256.Sum256(body)
 	payloadHash := hex.EncodeToString(hash[:])
 	req.Header.Set("X-Amz-Date", amzDate)
-	req.Header.Set("X-Amz-Content-Sha256", payloadHash)
-	headers := []string{"host", "x-amz-content-sha256", "x-amz-date"}
+	headers := []string{"host", "x-amz-date"}
+	if includePayloadHeader {
+		req.Header.Set("X-Amz-Content-Sha256", payloadHash)
+		headers = []string{"host", "x-amz-content-sha256", "x-amz-date"}
+	}
 	canonical, _ := canonicalHeaders(req, headers)
 	query, _ := canonicalQueryString(req.URL)
 	canonicalRequest := strings.Join([]string{

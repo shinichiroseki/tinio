@@ -159,6 +159,30 @@ The server listens on port `9000`. An AWS SDK/client should use
 `http://localhost:9000`, path-style addressing, the configured credentials, and
 the configured region.
 
+### Create a bucket with curl
+
+Use curl 7.75.0 or later, which supports AWS Signature Version 4 with
+`--aws-sigv4`. Set credentials and the same region configured on the server,
+then send a signed, empty-body `PUT` request to the bucket URL:
+
+```sh
+export S3_ACCESS_KEY='replace-with-access-key'
+export S3_SECRET_KEY='replace-with-secret-key'
+export S3_REGION='us-east-1'
+
+curl --include \
+  --aws-sigv4 "aws:amz:${S3_REGION}:s3" \
+  --user "${S3_ACCESS_KEY}:${S3_SECRET_KEY}" \
+  --request PUT \
+  http://localhost:9000/example-bucket
+```
+
+An HTTP `200 OK` response means the bucket was created. The example bucket
+name must follow S3 bucket naming rules. If the bucket already exists, the
+server responds with `BucketAlreadyOwnedByYou`. Older curl releases such as
+7.76 may omit `x-amz-content-sha256` for an empty request body; Tinio accepts
+that legacy form only when the request has no body.
+
 To stop and remove the container without deleting stored objects:
 
 ```sh

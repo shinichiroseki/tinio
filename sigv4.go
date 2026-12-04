@@ -64,7 +64,11 @@ func verifyRequest(r *http.Request, cfg config) error {
 	}
 	payloadHash := r.Header.Get("X-Amz-Content-Sha256")
 	if payloadHash == "" {
-		return errInvalidAuth
+		if r.ContentLength != 0 || len(r.TransferEncoding) != 0 {
+			return errInvalidAuth
+		}
+		emptyHash := sha256.Sum256(nil)
+		payloadHash = hex.EncodeToString(emptyHash[:])
 	}
 	if payloadHash != "UNSIGNED-PAYLOAD" {
 		decoded, err := hex.DecodeString(payloadHash)
