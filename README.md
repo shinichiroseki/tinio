@@ -185,6 +185,18 @@ that legacy form only when the request has no body. Curl 7.76.1 also omits a
 non-default port from the signed `host` value; Tinio accepts that form as well
 as the port-qualified host used by other clients.
 
+### Upload with AWS CLI
+
+AWS CLI v2 can upload objects using its CRT transfer client and the
+`STREAMING-UNSIGNED-PAYLOAD-TRAILER` format. Tinio decodes the `aws-chunked`
+stream and validates its CRC64/NVME checksum trailer.
+
+```sh
+aws s3 cp ./main.go s3://example-bucket/ \
+  --endpoint-url http://localhost:9000 \
+  --region us-east-1
+```
+
 To stop and remove the container without deleting stored objects:
 
 ```sh

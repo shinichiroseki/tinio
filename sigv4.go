@@ -71,7 +71,14 @@ func verifyRequest(r *http.Request, cfg config) error {
 		emptyHash := sha256.Sum256(nil)
 		payloadHash = hex.EncodeToString(emptyHash[:])
 	}
-	if payloadHash != "UNSIGNED-PAYLOAD" {
+	streamingPayload := payloadHash == streamingUnsignedPayloadTrailer
+	var decodedLength int64
+	if streamingPayload {
+		decodedLength, err = validateStreamingUnsignedRequest(r, signedHeaders)
+		if err != nil {
+			return err
+		}
+	} else if payloadHash != "UNSIGNED-PAYLOAD" {
 		decoded, err := hex.DecodeString(payloadHash)
 		if err != nil || len(decoded) != sha256.Size {
 			return errInvalidAuth
@@ -120,6 +127,10 @@ func verifyRequest(r *http.Request, cfg config) error {
 		}, "\n")
 		expected := hmacSHA256(signingKey, []byte(stringToSign))
 		if hmac.Equal(expected, provided) {
+			if streamingPayload {
+				r.Body = newAWSChunkedBody(r.Body, decodedLength)
+				r.ContentLength = decodedLength
+			}
 			return nil
 		}
 	}

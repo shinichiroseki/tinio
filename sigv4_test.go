@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -77,19 +78,30 @@ func signTestRequest(req *http.Request, cfg config) {
 }
 
 func signTestRequestWithPayloadHeader(req *http.Request, cfg config, includePayloadHeader bool) {
-	now := time.Now().UTC()
-	date := now.Format("20060102")
-	amzDate := now.Format("20060102T150405Z")
 	body, _ := io.ReadAll(req.Body)
 	req.Body = io.NopCloser(bytes.NewReader(body))
 	hash := sha256.Sum256(body)
 	payloadHash := hex.EncodeToString(hash[:])
-	req.Header.Set("X-Amz-Date", amzDate)
+	signTestRequestWithPayloadHash(req, cfg, payloadHash, includePayloadHeader)
+}
+
+func signTestRequestWithPayloadHash(req *http.Request, cfg config, payloadHash string, includePayloadHeader bool) {
 	headers := []string{"host", "x-amz-date"}
 	if includePayloadHeader {
+		headers = append(headers, "x-amz-content-sha256")
 		req.Header.Set("X-Amz-Content-Sha256", payloadHash)
-		headers = []string{"host", "x-amz-content-sha256", "x-amz-date"}
 	}
+	signTestRequestWithHeaders(req, cfg, payloadHash, headers)
+}
+
+func signTestRequestWithHeaders(req *http.Request, cfg config, payloadHash string, headers []string) {
+	body, _ := io.ReadAll(req.Body)
+	req.Body = io.NopCloser(bytes.NewReader(body))
+	now := time.Now().UTC()
+	date := now.Format("20060102")
+	amzDate := now.Format("20060102T150405Z")
+	req.Header.Set("X-Amz-Date", amzDate)
+	sort.Strings(headers)
 	canonical, _ := canonicalHeaders(req, headers)
 	query, _ := canonicalQueryString(req.URL)
 	canonicalRequest := strings.Join([]string{

@@ -209,8 +209,10 @@ func (h *s3Handler) handleObject(w http.ResponseWriter, r *http.Request, bucket,
 		}
 		info, err := h.store.putObject(bucket, key, contentType, r.Body)
 		if err != nil {
-			if errors.Is(err, errPayloadHash) {
+			if errors.Is(err, errPayloadHash) || errors.Is(err, errBadDigest) {
 				writeS3Error(w, errBadDigest)
+			} else if errors.Is(err, errInvalidAuth) {
+				writeS3Error(w, errInvalidAuth)
 			} else {
 				writeS3Error(w, errInternal)
 			}
