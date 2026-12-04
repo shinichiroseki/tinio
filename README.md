@@ -4,6 +4,9 @@ Tinio is a small, filesystem-backed S3-compatible server written in Go. The
 final container stage uses BusyBox; the statically linked Go binary is built in
 a separate stage.
 
+For the developer-focused architecture, request flows, storage model, and
+file guide, see [DESIGN.md](./DESIGN.md).
+
 ## Design and supported API
 
 This is a small, single-process S3-compatible service for development and
