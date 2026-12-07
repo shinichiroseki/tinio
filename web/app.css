@@ -169,6 +169,14 @@ input {
   background: #fff;
 }
 
+input[type="checkbox"] {
+  width: 16px;
+  min-height: 16px;
+  margin: 0;
+  padding: 0;
+  accent-color: var(--teal);
+}
+
 input::placeholder {
   color: #9aaab0;
 }
@@ -409,12 +417,52 @@ input:focus {
   min-width: 0;
 }
 
+.upload-help {
+  grid-column: 1 / -1;
+  margin: 0;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.folder-form {
+  max-width: 430px;
+  margin: 14px 0;
+}
+
+.folder-navigation {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 18px 0 10px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: #fbfdfd;
+}
+
+.folder-navigation .eyebrow {
+  margin-bottom: 4px;
+}
+
+.folder-navigation .selected-bucket {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
 .object-toolbar {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
   margin: 22px 0 10px;
+}
+
+.object-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
 }
 
 .count-pill {
@@ -450,6 +498,11 @@ th {
   text-transform: uppercase;
 }
 
+th:first-child,
+td:first-child {
+  width: 36px;
+}
+
 td {
   padding: 11px 8px;
   border-bottom: 1px solid #edf1f2;
@@ -468,9 +521,36 @@ tr:last-child td {
   font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
 }
 
+.folder-open {
+  padding: 4px 0;
+  border: 0;
+  color: var(--teal-dark);
+  background: transparent;
+  font: inherit;
+  font-weight: 700;
+  text-align: left;
+}
+
+.folder-open:hover {
+  text-decoration: underline;
+}
+
+.folder-row td {
+  background: #fbfdfd;
+}
+
 .download-button {
   min-height: 32px;
   padding: 6px 10px;
+}
+
+.delete-button {
+  min-height: 32px;
+  padding: 6px 10px;
+}
+
+.download-button + .delete-button {
+  margin-left: 6px;
 }
 
 .app-status {
@@ -541,6 +621,15 @@ tr:last-child td {
 
   .welcome-row {
     align-items: center;
+  }
+
+  .object-toolbar,
+  .object-actions {
+    align-items: flex-start;
+  }
+
+  .object-toolbar {
+    flex-direction: column;
   }
 
   .upload-box {

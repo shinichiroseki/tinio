@@ -75,32 +75,57 @@
 
           <form id="upload-form" class="upload-box">
             <div class="upload-copy">
-              <strong>Upload a file</strong>
+              <strong>Upload files</strong>
               <span class="muted">Files stream directly to your bucket.</span>
             </div>
             <div class="upload-field">
-              <label for="file-input">Choose file</label>
-              <input id="file-input" type="file" required>
+              <label for="file-input">Choose files</label>
+              <input id="file-input" type="file" multiple required>
             </div>
             <div class="upload-field">
-              <label for="object-key">Object key</label>
-              <input id="object-key" type="text" placeholder="folder/filename.ext" required>
+              <label id="object-key-label" for="object-key">Object key</label>
+              <input id="object-key" type="text" placeholder="filename.ext">
             </div>
             <button class="primary-button" type="submit">Upload</button>
+            <p id="upload-target-help" class="upload-help">For one file, enter an object key. For multiple files, enter a destination prefix.</p>
           </form>
 
+          <form id="create-folder-form" class="inline-form folder-form">
+            <label class="sr-only" for="new-folder-name">New folder name</label>
+            <input id="new-folder-name" type="text" placeholder="new-folder-name" required>
+            <button class="quiet-button" type="submit">Create folder</button>
+          </form>
+
+          <div class="folder-navigation">
+            <div>
+              <p class="eyebrow">CURRENT FOLDER</p>
+              <p id="current-prefix" class="selected-bucket">Bucket root</p>
+            </div>
+            <button id="parent-folder" class="quiet-button" type="button" hidden>Up one level</button>
+          </div>
+
           <div class="object-toolbar">
-            <h3>Files <span id="object-count" class="count-pill">0</span></h3>
-            <button id="refresh-objects" class="quiet-button" type="button">Refresh list</button>
+            <h3>Files and folders <span id="object-count" class="count-pill">0</span></h3>
+            <div class="object-actions">
+              <button id="download-selected" class="quiet-button" type="button" disabled>Download selected</button>
+              <button id="delete-selected" class="danger-button" type="button" disabled>Delete selected</button>
+              <button id="refresh-objects" class="quiet-button" type="button">Refresh list</button>
+            </div>
           </div>
           <div class="table-wrap">
             <table>
               <thead>
-                <tr><th scope="col">Object key</th><th scope="col">Size</th><th scope="col">Modified</th><th scope="col"><span class="sr-only">Action</span></th></tr>
+                <tr>
+                  <th scope="col"><input id="select-all-objects" type="checkbox" aria-label="Select all files in this folder"></th>
+                  <th scope="col">Name</th>
+                  <th scope="col">Size</th>
+                  <th scope="col">Modified</th>
+                  <th scope="col"><span class="sr-only">Action</span></th>
+                </tr>
               </thead>
               <tbody id="object-list"></tbody>
             </table>
-            <p id="empty-objects" class="empty-note" hidden>This bucket is empty.</p>
+            <p id="empty-objects" class="empty-note" hidden>This folder is empty.</p>
           </div>
         </section>
       </div>

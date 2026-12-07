@@ -121,6 +121,15 @@ Uploads use SigV4's `UNSIGNED-PAYLOAD` marker so the browser can stream file
 bodies without buffering them to calculate a hash. Use localhost or HTTPS
 because Web Crypto is unavailable to ordinary remote HTTP origins.
 
+The console lists objects using `ListObjectsV2` with a prefix and delimiter,
+allowing navigation through virtual folders. Creating a folder writes a
+zero-byte object whose key ends in `/`, the conventional S3 folder marker.
+Multiple selected files are uploaded one at a time into the current or chosen
+key prefix; selected downloads are fetched and initiated as separate browser
+downloads rather than packaged into an archive. Files can be deleted
+individually or in batches. Deleting a folder lists every key under its prefix
+and issues a delete request for each object after a confirmation prompt.
+
 ## Request and authentication flow
 
 Every S3 operation passes through authentication before it reaches bucket or
@@ -317,7 +326,7 @@ match an `AllowedHeader` rule, with case-insensitive wildcard matching.
 | [`aws_chunked.go`](./aws_chunked.go) | Decoder and CRC64/NVME validation for `STREAMING-UNSIGNED-PAYLOAD-TRAILER` request bodies. |
 | [`cors.go`](./cors.go) | CORS XML rule validation, origin/method/header matching, and unauthenticated browser preflight handling. |
 | [`store.go`](./store.go) | Filesystem-backed buckets and objects, CORS rule persistence, atomic temporary-file writes, and listing. |
-| [`server_test.go`](./server_test.go) | Handler-level bucket/object lifecycle, listing pagination, and failed-payload non-commit tests. |
+| [`server_test.go`](./server_test.go) | Handler-level bucket/object lifecycle, prefix/delimiter listing, pagination, and failed-payload non-commit tests. |
 | [`cors_test.go`](./cors_test.go) | CORS configuration CRUD, matching preflight/actual responses, and invalid or unmatched rules. |
 | [`sigv4_test.go`](./sigv4_test.go) | SigV4 signing and verification tests, including empty-body curl compatibility and host-port canonicalization. |
 | [`aws_chunked_test.go`](./aws_chunked_test.go) | CRC64/NVME check vector, streaming object upload, checksum failure, and malformed chunk tests. |
@@ -325,7 +334,7 @@ match an `AllowedHeader` rule, with case-insensitive wildcard matching.
 | [`Dockerfile`](./Dockerfile) | Multi-stage static build and non-root BusyBox runtime image. |
 | [`README.md`](./README.md) | User-facing API overview, build/run instructions, Docker volume usage, configuration, and client examples. |
 | [`web/index.html`](./web/index.html) | Accessible login form and browser-console layout. |
-| [`web/app.js`](./web/app.js) | In-browser SigV4 signing and bucket/object list, create, upload, download, and delete-bucket actions. |
+| [`web/app.js`](./web/app.js) | In-browser SigV4 signing, bucket and virtual-folder navigation, and single or batch object upload, download, and deletion actions. |
 | [`web/app.css`](./web/app.css) | Responsive styling for the browser console. |
 | [`web_ui_test.go`](./web_ui_test.go) | Embedded console asset, security-header, and HTTP-method tests. |
 | `DESIGN.md` | This developer-oriented architecture and implementation document. |

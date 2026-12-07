@@ -137,3 +137,54 @@ func TestListObjectsV2Pagination(t *testing.T) {
 	}
 }
 
+func TestListObjectsWithPrefixAndDelimiter(t *testing.T) {
+	st, err := newStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.createBucket("test-bucket"); err != nil {
+		t.Fatal(err)
+	}
+	cfg := config{accessKey: "test-access", secretKey: "test-secret", region: "us-east-1"}
+	handler := &s3Handler{store: st, auth: cfg}
+	request := func(path string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, "http://example.test"+path, nil)
+		signTestRequest(req, cfg)
+		recorder := httptest.NewRecorder()
+		handler.ServeHTTP(recorder, req)
+		return recorder
+	}
+	for _, key := range []string{"empty/", "photos/2024/a.jpg", "photos/2025/b.jpg", "photos/notes.txt"} {
+		if _, err := st.putObject("test-bucket", key, "application/octet-stream", strings.NewReader("")); err != nil {
+			t.Fatalf("put %s: %v", key, err)
+		}
+	}
+
+	root := request("/test-bucket?list-type=2&delimiter=%2F")
+	if root.Code != http.StatusOK {
+		t.Fatalf("root listing: status %d: %s", root.Code, root.Body.String())
+	}
+	var rootListing listBucketResult
+	if err := xml.Unmarshal(root.Body.Bytes(), &rootListing); err != nil {
+		t.Fatal(err)
+	}
+	if len(rootListing.CommonPrefixes) != 2 || rootListing.CommonPrefixes[0].Prefix != "empty/" ||
+		rootListing.CommonPrefixes[1].Prefix != "photos/" || len(rootListing.Contents) != 0 {
+		t.Fatalf("unexpected root listing: %+v", rootListing)
+	}
+
+	photos := request("/test-bucket?list-type=2&delimiter=%2F&prefix=photos%2F")
+	if photos.Code != http.StatusOK {
+		t.Fatalf("photos listing: status %d: %s", photos.Code, photos.Body.String())
+	}
+	var photosListing listBucketResult
+	if err := xml.Unmarshal(photos.Body.Bytes(), &photosListing); err != nil {
+		t.Fatal(err)
+	}
+	if len(photosListing.CommonPrefixes) != 2 ||
+		photosListing.CommonPrefixes[0].Prefix != "photos/2024/" ||
+		photosListing.CommonPrefixes[1].Prefix != "photos/2025/" ||
+		len(photosListing.Contents) != 1 || photosListing.Contents[0].Key != "photos/notes.txt" {
+		t.Fatalf("unexpected photos listing: %+v", photosListing)
+	}
+}

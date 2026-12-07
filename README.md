@@ -60,8 +60,12 @@ the body is written; a mismatched body is not committed as an object.
 Open `http://localhost:9000/ui/` to manage buckets and objects in a browser.
 Sign in with the configured S3 access key, secret key, and region. The console
 lists, creates, and deletes buckets; lists objects; and uploads and downloads
-files. Bucket deletion follows S3 behavior and succeeds only when the bucket is
-empty.
+one or more files at a time. It can delete individual or selected files, and
+delete folders recursively after confirmation. Multiple downloads are started
+as individual browser downloads. The console can also create and navigate
+folders inside a bucket; folders are represented as S3 key prefixes and
+zero-byte marker objects. Bucket deletion follows S3 behavior and succeeds
+only when the bucket is empty.
 
 The console signs requests in the browser using SigV4 and calls the existing
 S3 API; it adds no unauthenticated management API. The secret key is kept only

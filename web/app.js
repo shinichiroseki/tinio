@@ -4,7 +4,7 @@
   const encoder = new TextEncoder();
   const signedHeaders = "host;x-amz-content-sha256;x-amz-date";
   const emptyPayloadHash = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
-  const state = { accessKey: "", secretKey: "", region: "", bucket: "" };
+  const state = { accessKey: "", secretKey: "", region: "", bucket: "", prefix: "", selectedKeys: new Set() };
 
   const loginPanel = document.querySelector("#login-panel");
   const consolePanel = document.querySelector("#console-panel");
@@ -171,12 +171,17 @@
     }
     document.querySelector("#empty-buckets").hidden = buckets.length > 0;
     if (selectBucket && buckets.includes(selectBucket)) {
+      if (state.bucket !== selectBucket) {
+        state.prefix = "";
+      }
       state.bucket = selectBucket;
     } else if (state.bucket && !buckets.includes(state.bucket)) {
       state.bucket = "";
+      state.prefix = "";
     }
     updateBucketSelection();
     if (state.bucket) {
+      updateFolderNavigation();
       await listObjects();
     } else {
       objectsPanel.hidden = true;
@@ -193,8 +198,13 @@
   }
 
   async function selectBucketView(bucket) {
+    if (state.bucket !== bucket) {
+      state.prefix = "";
+    }
     state.bucket = bucket;
+    state.selectedKeys.clear();
     updateBucketSelection();
+    updateFolderNavigation();
     await listObjects();
   }
 
@@ -204,21 +214,44 @@
     }
     setStatus(appStatus, `Loading objects in ${state.bucket}...`);
     const objects = [];
+    const folders = new Set();
     let token = "";
     const seenTokens = new Set();
     for (let page = 0; page < 10000; page += 1) {
-      const query = [["list-type", "2"], ["max-keys", "1000"]];
+      const query = [
+        ["delimiter", "/"],
+        ["list-type", "2"],
+        ["max-keys", "1000"],
+        ["prefix", state.prefix],
+      ];
       if (token) {
         query.push(["continuation-token", token]);
       }
       const response = await signedRequest("GET", bucketPath(state.bucket), query);
       const document = parseXML(await response.text());
       for (const content of elements(document, "Contents")) {
+        const key = textOf(content, "Key");
+        if (key === state.prefix && key.endsWith("/")) {
+          continue;
+        }
+        if (key.endsWith("/") && key.startsWith(state.prefix)) {
+          const relative = key.slice(state.prefix.length, -1);
+          if (relative && !relative.includes("/")) {
+            folders.add(key);
+            continue;
+          }
+        }
         objects.push({
-          key: textOf(content, "Key"),
+          key,
           size: Number(textOf(content, "Size")),
           modified: textOf(content, "LastModified"),
         });
+      }
+      for (const commonPrefix of elements(document, "CommonPrefixes")) {
+        const prefix = textOf(commonPrefix, "Prefix");
+        if (prefix.startsWith(state.prefix) && prefix !== state.prefix) {
+          folders.add(prefix);
+        }
       }
       const truncated = textOf(document, "IsTruncated") === "true";
       const nextToken = textOf(document, "NextContinuationToken");
@@ -234,8 +267,44 @@
         throw new Error("The listing is too large to display in one view.");
       }
     }
-    renderObjects(objects);
-    setStatus(appStatus, `Loaded ${objects.length} object${objects.length === 1 ? "" : "s"}.`, "success");
+    renderObjects(objects, Array.from(folders));
+    const count = objects.length + folders.size;
+    setStatus(appStatus, `Loaded ${count} entr${count === 1 ? "y" : "ies"}.`, "success");
+  }
+
+  async function listObjectKeys(bucket, prefix) {
+    const keys = [];
+    let token = "";
+    const seenTokens = new Set();
+    for (let page = 0; page < 10000; page += 1) {
+      const query = [
+        ["list-type", "2"],
+        ["max-keys", "1000"],
+        ["prefix", prefix],
+      ];
+      if (token) {
+        query.push(["continuation-token", token]);
+      }
+      const response = await signedRequest("GET", bucketPath(bucket), query);
+      const document = parseXML(await response.text());
+      for (const content of elements(document, "Contents")) {
+        keys.push(textOf(content, "Key"));
+      }
+      const truncated = textOf(document, "IsTruncated") === "true";
+      const nextToken = textOf(document, "NextContinuationToken");
+      if (!truncated) {
+        return keys;
+      }
+      if (!nextToken || seenTokens.has(nextToken)) {
+        throw new Error("The server returned an invalid object-listing continuation token.");
+      }
+      seenTokens.add(nextToken);
+      token = nextToken;
+      if (page === 9999) {
+        throw new Error("The folder contains too many objects to delete in one operation.");
+      }
+    }
+    return keys;
   }
 
   function formatSize(size) {
@@ -252,13 +321,91 @@
     return `${value.toFixed(value >= 10 ? 0 : 1)} ${units[unit]}`;
   }
 
-  function renderObjects(objects) {
+  function updateFolderNavigation() {
+    document.querySelector("#current-prefix").textContent = state.prefix || "Bucket root";
+    document.querySelector("#parent-folder").hidden = !state.prefix;
+    updateUploadTarget();
+  }
+
+  function parentPrefix(prefix) {
+    const segments = prefix.replace(/\/$/, "").split("/");
+    segments.pop();
+    return segments.length ? `${segments.join("/")}/` : "";
+  }
+
+  function updateSelectionUI() {
+    const checkboxes = Array.from(objectList.querySelectorAll(".object-select"));
+    const selectedCount = state.selectedKeys.size;
+    for (const checkbox of checkboxes) {
+      checkbox.checked = state.selectedKeys.has(checkbox.dataset.key);
+    }
+    document.querySelector("#download-selected").disabled = selectedCount === 0;
+    document.querySelector("#download-selected").textContent = `Download selected (${selectedCount})`;
+    document.querySelector("#delete-selected").disabled = selectedCount === 0;
+    document.querySelector("#delete-selected").textContent = `Delete selected (${selectedCount})`;
+    const selectAll = document.querySelector("#select-all-objects");
+    selectAll.disabled = checkboxes.length === 0;
+    selectAll.checked = checkboxes.length > 0 && selectedCount === checkboxes.length;
+    selectAll.indeterminate = selectedCount > 0 && selectedCount < checkboxes.length;
+  }
+
+  function renderObjects(objects, folders) {
     objectList.replaceChildren();
+    state.selectedKeys.clear();
+    for (const prefix of folders.sort()) {
+      const row = document.createElement("tr");
+      row.className = "folder-row";
+      row.append(document.createElement("td"));
+      const nameCell = document.createElement("td");
+      const name = prefix.slice(state.prefix.length).replace(/\/$/, "");
+      const open = document.createElement("button");
+      open.className = "folder-open";
+      open.type = "button";
+      open.textContent = `${name}/`;
+      open.setAttribute("aria-label", `Open folder ${name}`);
+      open.addEventListener("click", () => runWithStatus(open, async () => {
+        state.prefix = prefix;
+        state.selectedKeys.clear();
+        updateFolderNavigation();
+        await listObjects();
+      }));
+      nameCell.append(open);
+      const sizeCell = document.createElement("td");
+      sizeCell.textContent = "Folder";
+      const modifiedCell = document.createElement("td");
+      modifiedCell.textContent = "-";
+      const actionsCell = document.createElement("td");
+      const remove = document.createElement("button");
+      remove.className = "danger-button delete-button";
+      remove.type = "button";
+      remove.textContent = "Delete";
+      remove.setAttribute("aria-label", `Delete folder ${name} and its contents`);
+      remove.addEventListener("click", () => deleteFolder(prefix, remove));
+      actionsCell.append(remove);
+      row.append(nameCell, sizeCell, modifiedCell, actionsCell);
+      objectList.append(row);
+    }
+
     for (const object of objects) {
       const row = document.createElement("tr");
+      const selectionCell = document.createElement("td");
+      const checkbox = document.createElement("input");
+      checkbox.className = "object-select";
+      checkbox.type = "checkbox";
+      checkbox.dataset.key = object.key;
+      checkbox.setAttribute("aria-label", `Select ${object.key}`);
+      checkbox.addEventListener("change", () => {
+        if (checkbox.checked) {
+          state.selectedKeys.add(object.key);
+        } else {
+          state.selectedKeys.delete(object.key);
+        }
+        updateSelectionUI();
+      });
+      selectionCell.append(checkbox);
       const keyCell = document.createElement("td");
       keyCell.className = "object-key";
-      keyCell.textContent = object.key;
+      keyCell.textContent = object.key.slice(state.prefix.length);
       const sizeCell = document.createElement("td");
       sizeCell.textContent = formatSize(object.size);
       const modifiedCell = document.createElement("td");
@@ -270,34 +417,152 @@
       download.type = "button";
       download.textContent = "Download";
       download.addEventListener("click", () => downloadObject(object.key, download));
-      actionCell.append(download);
-      row.append(keyCell, sizeCell, modifiedCell, actionCell);
+      const remove = document.createElement("button");
+      remove.className = "danger-button delete-button";
+      remove.type = "button";
+      remove.textContent = "Delete";
+      remove.setAttribute("aria-label", `Delete file ${object.key}`);
+      remove.addEventListener("click", () => deleteObject(object.key, remove));
+      actionCell.append(download, remove);
+      row.append(selectionCell, keyCell, sizeCell, modifiedCell, actionCell);
       objectList.append(row);
     }
-    document.querySelector("#object-count").textContent = String(objects.length);
-    document.querySelector("#empty-objects").hidden = objects.length > 0;
+    document.querySelector("#object-count").textContent = String(objects.length + folders.length);
+    document.querySelector("#empty-objects").hidden = objects.length + folders.length > 0;
+    updateSelectionUI();
+  }
+
+  async function startObjectDownload(bucket, key) {
+    const response = await signedRequest("GET", objectPath(bucket, key));
+    const blob = await response.blob();
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = key.split("/").pop() || key;
+    document.body.append(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
   async function downloadObject(key, button) {
     button.disabled = true;
     setStatus(appStatus, `Downloading ${key}...`);
     try {
-      const response = await signedRequest("GET", objectPath(state.bucket, key));
-      const blob = await response.blob();
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement("a");
-      link.href = url;
-      link.download = key.split("/").pop() || key;
-      document.body.append(link);
-      link.click();
-      link.remove();
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      await startObjectDownload(state.bucket, key);
       setStatus(appStatus, `Downloaded ${key}.`, "success");
     } catch (error) {
       setStatus(appStatus, error.message, "error");
     } finally {
       button.disabled = false;
     }
+  }
+
+  async function downloadSelectedObjects(button) {
+    const bucket = state.bucket;
+    const prefix = state.prefix;
+    const keys = Array.from(state.selectedKeys);
+    if (keys.length === 0) {
+      return;
+    }
+    let completed = 0;
+    await runWithStatus(button, async () => {
+      for (const key of keys) {
+        setStatus(appStatus, `Downloading ${completed + 1} of ${keys.length}: ${key}...`);
+        try {
+          await startObjectDownload(bucket, key);
+        } catch (error) {
+          throw new Error(`Downloaded ${completed} of ${keys.length}; failed on ${key}: ${error.message}`);
+        }
+        completed += 1;
+      }
+      if (state.bucket === bucket && state.prefix === prefix) {
+        state.selectedKeys.clear();
+      }
+      updateSelectionUI();
+      setStatus(appStatus, `Downloaded ${completed} files.`, "success");
+    });
+  }
+
+  async function deleteObjectKeys(bucket, keys) {
+    let deleted = 0;
+    for (const key of keys) {
+      setStatus(appStatus, `Deleting ${deleted + 1} of ${keys.length}: ${key}...`);
+      try {
+        await signedRequest("DELETE", objectPath(bucket, key));
+      } catch (error) {
+        throw new Error(`Deleted ${deleted} of ${keys.length} objects before failing on ${key}: ${error.message}`);
+      }
+      deleted += 1;
+    }
+    return deleted;
+  }
+
+  async function deleteKeysAndRefresh(bucket, prefix, keys) {
+    let deleted;
+    try {
+      deleted = await deleteObjectKeys(bucket, keys);
+    } catch (error) {
+      if (state.bucket === bucket && state.prefix === prefix) {
+        try {
+          await listObjects();
+        } catch (refreshError) {
+          throw new Error(`${error.message}; refreshing the list also failed: ${refreshError.message}`);
+        }
+      }
+      throw error;
+    }
+    if (state.bucket === bucket && state.prefix === prefix) {
+      try {
+        await listObjects();
+      } catch (error) {
+        throw new Error(`Deleted ${deleted} objects, but refreshing the list failed: ${error.message}`);
+      }
+    }
+    return deleted;
+  }
+
+  async function deleteObject(key, button) {
+    const bucket = state.bucket;
+    const prefix = state.prefix;
+    if (!confirm(`Delete file "${key}"? This cannot be undone.`)) {
+      return;
+    }
+    await runWithStatus(button, async () => {
+      await deleteKeysAndRefresh(bucket, prefix, [key]);
+      setStatus(appStatus, `Deleted ${key}.`, "success");
+    });
+  }
+
+  async function deleteFolder(prefix, button) {
+    const bucket = state.bucket;
+    const currentPrefix = state.prefix;
+    if (!confirm(`Delete folder "${prefix}" and all objects beneath it recursively? This cannot be undone.`)) {
+      return;
+    }
+    await runWithStatus(button, async () => {
+      const keys = await listObjectKeys(bucket, prefix);
+      const deleted = await deleteKeysAndRefresh(bucket, currentPrefix, keys);
+      const name = prefix.slice(currentPrefix.length);
+      setStatus(appStatus, `Deleted folder ${name} and ${deleted} object${deleted === 1 ? "" : "s"}.`, "success");
+    });
+  }
+
+  async function deleteSelectedObjects(button) {
+    const bucket = state.bucket;
+    const prefix = state.prefix;
+    const keys = Array.from(state.selectedKeys);
+    if (keys.length === 0 || !confirm(`Delete ${keys.length} selected file${keys.length === 1 ? "" : "s"}? This cannot be undone.`)) {
+      return;
+    }
+    await runWithStatus(button, async () => {
+      const deleted = await deleteKeysAndRefresh(bucket, prefix, keys);
+      if (state.bucket === bucket && state.prefix === prefix) {
+        state.selectedKeys.clear();
+      }
+      updateSelectionUI();
+      setStatus(appStatus, `Deleted ${deleted} file${deleted === 1 ? "" : "s"}.`, "success");
+    });
   }
 
   async function runWithStatus(button, action) {
@@ -370,6 +635,8 @@
     runWithStatus(event.currentTarget, async () => {
       await signedRequest("DELETE", bucketPath(bucket));
       state.bucket = "";
+      state.prefix = "";
+      state.selectedKeys.clear();
       await listBuckets();
       setStatus(appStatus, `Deleted bucket ${bucket}.`, "success");
     });
@@ -377,14 +644,98 @@
 
   const fileInput = document.querySelector("#file-input");
   const objectKeyInput = document.querySelector("#object-key");
-  fileInput.addEventListener("change", () => {
-    if (fileInput.files[0] && (!objectKeyInput.value || objectKeyInput.dataset.autofilled === "true")) {
-      objectKeyInput.value = fileInput.files[0].name;
-      objectKeyInput.dataset.autofilled = "true";
+  const objectKeyLabel = document.querySelector("#object-key-label");
+
+  function updateUploadTarget() {
+    const files = Array.from(fileInput.files || []);
+    const isAutofilled = objectKeyInput.dataset.autofilled !== "false";
+    if (files.length === 1) {
+      objectKeyLabel.textContent = "Object key";
+      if (isAutofilled) {
+        objectKeyInput.value = `${state.prefix}${files[0].name}`;
+        objectKeyInput.dataset.autofilled = "true";
+      }
+      return;
     }
+    if (files.length > 1) {
+      objectKeyLabel.textContent = "Destination prefix";
+      if (isAutofilled) {
+        objectKeyInput.value = state.prefix;
+        objectKeyInput.dataset.autofilled = "true";
+      }
+      return;
+    }
+    objectKeyLabel.textContent = "Object key";
+    if (isAutofilled) {
+      objectKeyInput.value = "";
+    }
+  }
+
+  fileInput.addEventListener("change", () => {
+    updateUploadTarget();
   });
   objectKeyInput.addEventListener("input", () => {
     objectKeyInput.dataset.autofilled = "false";
+    objectKeyLabel.textContent = fileInput.files.length > 1 ? "Destination prefix" : "Object key";
+  });
+
+  document.querySelector("#create-folder-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    if (!form.reportValidity()) {
+      return;
+    }
+    const name = document.querySelector("#new-folder-name").value.trim();
+    if (!name || name === "." || name === ".." || name.includes("/") || name.includes("\\")) {
+      setStatus(appStatus, "Enter a folder name without path separators.", "error");
+      return;
+    }
+    const key = `${state.prefix}${name}/`;
+    if (encoder.encode(key).length > 1024 || key.includes("\0")) {
+      setStatus(appStatus, "The folder key exceeds the 1024-byte S3 limit.", "error");
+      return;
+    }
+    await runWithStatus(form.querySelector("button"), async () => {
+      await signedRequest("PUT", objectPath(state.bucket, key), [], null, "application/x-directory");
+      document.querySelector("#new-folder-name").value = "";
+      await listObjects();
+      setStatus(appStatus, `Created folder ${name}/.`, "success");
+    });
+  });
+
+  document.querySelector("#parent-folder").addEventListener("click", (event) => {
+    runWithStatus(event.currentTarget, async () => {
+      state.prefix = parentPrefix(state.prefix);
+      state.selectedKeys.clear();
+      updateFolderNavigation();
+      await listObjects();
+    });
+  });
+
+  document.querySelector("#select-all-objects").addEventListener("change", (event) => {
+    const checkboxes = Array.from(objectList.querySelectorAll(".object-select"));
+    if (event.currentTarget.checked) {
+      for (const checkbox of checkboxes) {
+        state.selectedKeys.add(checkbox.dataset.key);
+        checkbox.checked = true;
+      }
+    } else {
+      state.selectedKeys.clear();
+      for (const checkbox of checkboxes) {
+        checkbox.checked = false;
+      }
+    }
+    updateSelectionUI();
+  });
+
+  document.querySelector("#download-selected").addEventListener("click", async (event) => {
+    await downloadSelectedObjects(event.currentTarget);
+    updateSelectionUI();
+  });
+
+  document.querySelector("#delete-selected").addEventListener("click", async (event) => {
+    await deleteSelectedObjects(event.currentTarget);
+    updateSelectionUI();
   });
 
   document.querySelector("#upload-form").addEventListener("submit", async (event) => {
@@ -393,25 +744,62 @@
     if (!form.reportValidity()) {
       return;
     }
-    const file = fileInput.files[0];
-    const key = objectKeyInput.value;
-    if (!file || encoder.encode(key).length > 1024 || key.includes("\0")) {
-      setStatus(appStatus, "Choose a file and enter an object key up to 1024 bytes.", "error");
+    const files = Array.from(fileInput.files || []);
+    if (files.length === 0) {
+      setStatus(appStatus, "Choose at least one file.", "error");
       return;
     }
+    const target = objectKeyInput.value.trim();
+    let prefix = "";
+    let keys;
+    if (files.length === 1) {
+      let key = target || `${state.prefix}${files[0].name}`;
+      if (key.endsWith("/")) {
+        key += files[0].name;
+      }
+      keys = [key];
+    } else {
+      prefix = target || state.prefix;
+      if (prefix && !prefix.endsWith("/")) {
+        prefix += "/";
+      }
+      keys = files.map((file) => `${prefix}${file.webkitRelativePath || file.name}`);
+    }
+    if (
+      keys.some((key) => !key || encoder.encode(key).length > 1024 || key.includes("\0")) ||
+      new Set(keys).size !== keys.length
+    ) {
+      setStatus(appStatus, "The upload contains an invalid or duplicate object key.", "error");
+      return;
+    }
+    const bucket = state.bucket;
+    let uploaded = 0;
     await runWithStatus(form.querySelector("button"), async () => {
-      await signedRequest(
-        "PUT",
-        objectPath(state.bucket, key),
-        [],
-        file,
-        file.type || "application/octet-stream",
-      );
+      try {
+        for (let index = 0; index < files.length; index += 1) {
+          setStatus(appStatus, `Uploading ${index + 1} of ${files.length}: ${keys[index]}...`);
+          const file = files[index];
+          await signedRequest(
+            "PUT",
+            objectPath(bucket, keys[index]),
+            [],
+            file,
+            file.type || "application/octet-stream",
+          );
+          uploaded += 1;
+        }
+      } catch (error) {
+        if (uploaded > 0) {
+          throw new Error(`Uploaded ${uploaded} of ${files.length} files before the error: ${error.message}`);
+        }
+        throw error;
+      }
       await listObjects();
       fileInput.value = "";
       objectKeyInput.value = "";
-      objectKeyInput.dataset.autofilled = "false";
-      setStatus(appStatus, `Uploaded ${key}.`, "success");
+      objectKeyInput.dataset.autofilled = "true";
+      updateUploadTarget();
+      setStatus(appStatus, `Uploaded ${uploaded} file${uploaded === 1 ? "" : "s"}.`, "success");
     });
   });
 
@@ -420,6 +808,8 @@
     state.secretKey = "";
     state.region = "";
     state.bucket = "";
+    state.prefix = "";
+    state.selectedKeys.clear();
     bucketList.replaceChildren();
     objectList.replaceChildren();
     loginPanel.hidden = false;
