@@ -58,12 +58,14 @@ type s3Error struct {
 }
 
 var (
-	errMethodNotAllowed   = errors.New("method not allowed")
-	errNotImplemented     = errors.New("operation not implemented")
-	errInvalidArgument    = errors.New("invalid argument")
-	errBadDigest          = errors.New("payload digest mismatch")
-	errInternal           = errors.New("internal server error")
-	errBucketAlreadyOwned = errors.New("bucket already exists")
+	errMethodNotAllowed        = errors.New("method not allowed")
+	errNotImplemented          = errors.New("operation not implemented")
+	errInvalidArgument         = errors.New("invalid argument")
+	errBadDigest               = errors.New("payload digest mismatch")
+	errInternal                = errors.New("internal server error")
+	errBucketAlreadyOwned      = errors.New("bucket already exists")
+	errNoSuchCORSConfiguration = errors.New("bucket has no CORS configuration")
+	errCORSForbidden           = errors.New("CORS request is not allowed")
 )
 
 func writeS3Error(w http.ResponseWriter, err error) {
@@ -78,6 +80,12 @@ func writeS3Error(w http.ResponseWriter, err error) {
 		status, code, message = http.StatusNotFound, "NoSuchBucket", "The specified bucket does not exist."
 	case errors.Is(err, errNoSuchKey):
 		status, code, message = http.StatusNotFound, "NoSuchKey", "The specified key does not exist."
+	case errors.Is(err, errNoSuchCORSConfiguration):
+		status, code, message = http.StatusNotFound, "NoSuchCORSConfiguration", "The CORS configuration does not exist."
+	case errors.Is(err, errCORSForbidden):
+		status, code, message = http.StatusForbidden, "CORSForbidden", "This CORS request is not allowed."
+	case errors.Is(err, errInvalidCORSConfiguration):
+		status, code, message = http.StatusBadRequest, "InvalidRequest", "The CORS configuration is invalid."
 	case errors.Is(err, errBucketNotEmpty):
 		status, code, message = http.StatusConflict, "BucketNotEmpty", "The bucket you tried to delete is not empty."
 	case errors.Is(err, errBucketAlreadyOwned):

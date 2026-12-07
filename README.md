@@ -20,10 +20,35 @@ lightweight deployments. It uses path-style URLs and AWS Signature Version 4
 | `HEAD /{bucket}` | Check whether a bucket exists |
 | `GET /{bucket}?list-type=2` | List objects, with prefix, delimiter, pagination, and start-after support |
 | `DELETE /{bucket}` | Delete an empty bucket |
+| `PUT /{bucket}?cors` | Create or replace the bucket CORS rules |
+| `GET /{bucket}?cors` | Read the bucket CORS rules |
+| `DELETE /{bucket}?cors` | Delete the bucket CORS rules |
+| `OPTIONS /{bucket}/{key}` | Evaluate a browser CORS preflight (no SigV4 required) |
 | `PUT /{bucket}/{key}` | Write or replace an object |
 | `GET /{bucket}/{key}` | Read an object |
 | `HEAD /{bucket}/{key}` | Read object metadata |
 | `DELETE /{bucket}/{key}` | Delete an object; deleting a missing key succeeds |
+
+Bucket CORS rules are persisted with the bucket and applied to browser
+preflight (`OPTIONS`) requests and matching cross-origin responses. Configure
+them with the AWS CLI:
+
+```sh
+aws s3api put-bucket-cors \
+  --bucket example-bucket \
+  --cors-configuration '{"CORSRules":[{"AllowedOrigins":["https://app.example.com"],"AllowedMethods":["GET","PUT"],"AllowedHeaders":["*"],"ExposeHeaders":["ETag"],"MaxAgeSeconds":300}]}' \
+  --endpoint-url http://localhost:9000 \
+  --region us-east-1
+
+aws s3api get-bucket-cors \
+  --bucket example-bucket \
+  --endpoint-url http://localhost:9000 \
+  --region us-east-1
+```
+
+Rules support `AllowedOrigin`, `AllowedMethod`, `AllowedHeader`,
+`ExposeHeader`, and `MaxAgeSeconds`. CORS does not grant S3 authorization:
+actual bucket and object requests still require valid SigV4 authentication.
 
 Object uploads and downloads stream through the filesystem rather than being
 buffered entirely in memory. An upload's SHA-256 payload hash is checked while
@@ -38,8 +63,10 @@ the body is written; a mismatched body is not committed as an object.
 3. For a hexadecimal payload hash, the request body is checked as it streams.
    `UNSIGNED-PAYLOAD` is also accepted; in that mode the body itself is not
    integrity-checked.
-4. Paths are routed to bucket or object operations. Bucket names are validated
-   before they are used in filesystem paths; object keys are not used as paths.
+4. Paths are routed to bucket, CORS, or object operations. Browser preflight
+   `OPTIONS` requests are evaluated against CORS rules before authentication.
+   Bucket names are validated before they are used in filesystem paths; object
+   keys are not used as paths.
 5. Storage results are returned as S3-style status codes and XML responses.
 
 Only header-based SigV4 authentication is implemented. A single access key and
@@ -48,8 +75,8 @@ authorization model.
 
 ### Storage layout and behavior
 
-`S3_DATA_DIR` contains a `buckets` directory, with separate object data and
-metadata for each bucket:
+`S3_DATA_DIR` contains a `buckets` directory, with separate object data,
+metadata, and optional CORS rules for each bucket:
 
 ```text
 <data-dir>/
@@ -57,6 +84,7 @@ metadata for each bucket:
     <bucket>/
       objects/<hash-prefix>/<sha256-of-key>
       metadata/<hash-prefix>/<sha256-of-key>.json
+      cors.xml
 ```
 
 The object key is stored in its JSON metadata. Hash-derived file names avoid
@@ -90,9 +118,9 @@ The listing response includes object size, modification time, quoted ETag, and
 ### Limitations and future work
 
 Multipart upload, bucket versioning, ACLs, bucket policies, virtual-host-style
-addressing, presigned URLs, range and conditional requests, and the rest of the
-S3 API are not implemented. TLS is not provided; use a reverse proxy for
-HTTPS, and do not expose the plaintext listener directly to untrusted networks.
+addressing, presigned URLs, range and conditional requests, and most of the S3
+API are not implemented. TLS is not provided; use a reverse proxy for HTTPS,
+and do not expose the plaintext listener directly to untrusted networks.
 
 Broader compatibility would require protocol tests against intended clients,
 and design work for multipart state, richer object metadata, per-bucket

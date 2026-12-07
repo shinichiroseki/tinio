@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/xml"
 	"errors"
 	"fmt"
 	"io"
@@ -117,6 +118,55 @@ func (s *store) deleteBucket(bucket string) error {
 		}
 	}
 	return os.RemoveAll(s.bucketPath(bucket))
+}
+
+func (s *store) putBucketCORS(bucket string, config corsConfiguration) error {
+	if !s.bucketExists(bucket) {
+		return errNoSuchBucket
+	}
+	if err := validateCORSConfiguration(config); err != nil {
+		return err
+	}
+	config.XMLName = xml.Name{Space: s3XMLNamespace, Local: "CORSConfiguration"}
+	data, err := xml.Marshal(config)
+	if err != nil {
+		return err
+	}
+	return writeAtomic(filepath.Join(s.bucketPath(bucket), "cors.xml"), data)
+}
+
+func (s *store) getBucketCORS(bucket string) (corsConfiguration, error) {
+	if !s.bucketExists(bucket) {
+		return corsConfiguration{}, errNoSuchBucket
+	}
+	data, err := os.ReadFile(filepath.Join(s.bucketPath(bucket), "cors.xml"))
+	if errors.Is(err, os.ErrNotExist) {
+		return corsConfiguration{}, errNoSuchCORSConfiguration
+	}
+	if err != nil {
+		return corsConfiguration{}, err
+	}
+	var config corsConfiguration
+	if err := xml.Unmarshal(data, &config); err != nil {
+		return corsConfiguration{}, err
+	}
+	if config.XMLName.Local != "CORSConfiguration" ||
+		(config.XMLName.Space != "" && config.XMLName.Space != s3XMLNamespace) ||
+		validateCORSConfiguration(config) != nil {
+		return corsConfiguration{}, fmt.Errorf("invalid stored CORS configuration")
+	}
+	return config, nil
+}
+
+func (s *store) deleteBucketCORS(bucket string) error {
+	if !s.bucketExists(bucket) {
+		return errNoSuchBucket
+	}
+	err := os.Remove(filepath.Join(s.bucketPath(bucket), "cors.xml"))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	return err
 }
 
 func (s *store) objectPaths(bucket, key string) (string, string) {

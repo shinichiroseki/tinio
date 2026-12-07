@@ -63,6 +63,9 @@ type s3Handler struct {
 }
 
 func (h *s3Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if h.handleCORSPreflight(w, r) {
+		return
+	}
 	if err := verifyRequest(r, h.auth); err != nil {
 		writeS3Error(w, err)
 		return
@@ -81,6 +84,15 @@ func (h *s3Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	bucket, key, hasKey := strings.Cut(path, "/")
 	if !validBucketName(bucket) {
 		writeS3Error(w, errNoSuchBucket)
+		return
+	}
+	if err := h.applyCORSHeaders(w, r, bucket); err != nil {
+		log.Printf("read bucket CORS configuration: %v", err)
+		writeS3Error(w, errInternal)
+		return
+	}
+	if hasKey && r.URL.Query().Has("cors") {
+		writeS3Error(w, errInvalidArgument)
 		return
 	}
 	if !hasKey || key == "" {
@@ -104,6 +116,14 @@ func (h *s3Handler) listBuckets(w http.ResponseWriter) {
 }
 
 func (h *s3Handler) handleBucket(w http.ResponseWriter, r *http.Request, bucket string) {
+	if r.URL.Query().Has("cors") {
+		if r.URL.Query().Get("cors") != "" {
+			writeS3Error(w, errInvalidArgument)
+			return
+		}
+		h.handleBucketCORS(w, r, bucket)
+		return
+	}
 	switch r.Method {
 	case http.MethodPut:
 		if r.ContentLength != 0 {
@@ -149,6 +169,63 @@ func (h *s3Handler) handleBucket(w http.ResponseWriter, r *http.Request, bucket 
 	}
 }
 
+func (h *s3Handler) handleBucketCORS(w http.ResponseWriter, r *http.Request, bucket string) {
+	switch r.Method {
+	case http.MethodPut:
+		if !h.store.bucketExists(bucket) {
+			writeS3Error(w, errNoSuchBucket)
+			return
+		}
+		config, err := readCORSConfiguration(r.Body)
+		if err != nil {
+			if errors.Is(err, errPayloadHash) {
+				writeS3Error(w, errBadDigest)
+			} else if errors.Is(err, errInvalidCORSConfiguration) {
+				writeS3Error(w, errInvalidCORSConfiguration)
+			} else {
+				log.Printf("read CORS configuration: %v", err)
+				writeS3Error(w, errInternal)
+			}
+			return
+		}
+		if err := h.store.putBucketCORS(bucket, config); err != nil {
+			if errors.Is(err, errNoSuchBucket) {
+				writeS3Error(w, errNoSuchBucket)
+			} else {
+				log.Printf("save CORS configuration: %v", err)
+				writeS3Error(w, errInternal)
+			}
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	case http.MethodGet:
+		config, err := h.store.getBucketCORS(bucket)
+		if err != nil {
+			if errors.Is(err, errNoSuchBucket) || errors.Is(err, errNoSuchCORSConfiguration) {
+				writeS3Error(w, err)
+			} else {
+				log.Printf("read CORS configuration: %v", err)
+				writeS3Error(w, errInternal)
+			}
+			return
+		}
+		writeXML(w, http.StatusOK, config)
+	case http.MethodDelete:
+		if err := h.store.deleteBucketCORS(bucket); err != nil {
+			if errors.Is(err, errNoSuchBucket) {
+				writeS3Error(w, errNoSuchBucket)
+			} else {
+				log.Printf("delete CORS configuration: %v", err)
+				writeS3Error(w, errInternal)
+			}
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	default:
+		writeS3Error(w, errMethodNotAllowed)
+	}
+}
+
 func (h *s3Handler) listObjects(w http.ResponseWriter, r *http.Request, bucket string) {
 	if !h.store.bucketExists(bucket) {
 		writeS3Error(w, errNoSuchBucket)
@@ -178,11 +255,11 @@ func (h *s3Handler) listObjects(w http.ResponseWriter, r *http.Request, bucket s
 		startAfter = decoded
 	}
 	result, err := h.store.listObjects(bucket, objectListOptions{
-		prefix:             query.Get("prefix"),
-		delimiter:          query.Get("delimiter"),
-		startAfter:         startAfter,
-		maxKeys:            maxKeys,
-		continuationToken:  continuationToken,
+		prefix:            query.Get("prefix"),
+		delimiter:         query.Get("delimiter"),
+		startAfter:        startAfter,
+		maxKeys:           maxKeys,
+		continuationToken: continuationToken,
 	})
 	if err != nil {
 		writeS3Error(w, errInternal)

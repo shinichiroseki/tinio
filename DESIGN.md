@@ -21,32 +21,39 @@ flowchart TB
     Router["Path and method routing<br/>main.go: s3Handler.ServeHTTP"]
     BucketOps["Bucket operations<br/>main.go: listBuckets, handleBucket"]
     ObjectOps["Object operations<br/>main.go: listObjects, handleObject"]
+    CORS["CORS configuration and preflight<br/>main.go: handleBucketCORS<br/>cors.go: handleCORSPreflight, applyCORSHeaders"]
     Decoder["Streaming decoder<br/>aws_chunked.go: newAWSChunkedBody<br/>awsChunkedBody.Read"]
-    Store["Filesystem store<br/>store.go: createBucket, putObject<br/>getObject, listObjects, deleteObject"]
+    Store["Filesystem store<br/>store.go: createBucket, putObject<br/>getObject, listObjects<br/>put/get/deleteBucketCORS"]
     Data["Object data files<br/>store.go: objectPaths, putObject"]
     Metadata["JSON metadata files<br/>store.go: writeAtomic"]
+    CORSFile["CORS config file<br/>store.go: cors.xml"]
     Volume["Persistent storage<br/>main.go: S3_DATA_DIR<br/>Dockerfile: /data"]
 
     Client -->|"Path-style HTTP + SigV4"| HTTP
     HTTP --> Auth
+    HTTP -->|"Unauthenticated OPTIONS preflight"| CORS
     Auth --> Router
     Router --> BucketOps
     Router --> ObjectOps
+    Router --> CORS
     ObjectOps -->|"STREAMING-UNSIGNED-PAYLOAD-TRAILER"| Decoder
     Decoder --> Store
     BucketOps --> Store
     ObjectOps --> Store
     Store --> Data
     Store --> Metadata
+    Store --> CORSFile
     Data --> Volume
     Metadata --> Volume
+    CORSFile --> Volume
 ```
 
 ### Components
 
 - **HTTP server and router:** `main.go` reads startup configuration, initializes
-  the store and `net/http` server, authenticates every request, then routes
-  path-style bucket and object requests by method.
+  the store and `net/http` server, authenticates S3 operations, then routes
+  path-style bucket, CORS, and object requests by method. `cors.go` handles
+  browser preflight requests before authentication.
 - **Protocol layer:** `protocol.go` validates bucket names, defines S3 XML
   response shapes, and translates internal errors into HTTP status codes and
   S3-style XML errors.
@@ -70,6 +77,10 @@ flowchart TB
 | `HEAD /{bucket}` | Check bucket existence |
 | `GET /{bucket}` | List objects; List V2 is selected by `list-type=2` |
 | `DELETE /{bucket}` | Delete an empty bucket |
+| `PUT /{bucket}?cors` | Create or replace bucket CORS rules |
+| `GET /{bucket}?cors` | Read bucket CORS rules |
+| `DELETE /{bucket}?cors` | Delete bucket CORS rules |
+| `OPTIONS /{bucket}/{key}` | Evaluate an unauthenticated browser CORS preflight |
 | `PUT /{bucket}/{key}` | Create or replace an object |
 | `GET /{bucket}/{key}` | Read an object |
 | `HEAD /{bucket}/{key}` | Read object metadata |
@@ -88,10 +99,18 @@ access-key/secret-key pair shared across the whole service; there are no
 per-user or per-bucket permissions. Restart the process with new environment
 values to change configuration.
 
+Bucket CORS configuration is managed through the authenticated S3 `?cors`
+subresource. Browser preflight `OPTIONS` requests are handled before SigV4
+authentication, as browsers do not send the actual request's authorization
+headers during preflight. Preflight and cross-origin response headers are
+derived from the persisted rules; CORS does not grant authorization to access
+bucket or object data.
+
 ## Request and authentication flow
 
-Every request passes through authentication before it reaches bucket or object
-routing:
+Every S3 operation passes through authentication before it reaches bucket or
+object routing. The exception is browser CORS preflight: `OPTIONS` is evaluated
+against the bucket's CORS rules before authentication.
 
 ```mermaid
 flowchart TD
@@ -224,6 +243,7 @@ For a data directory such as `/data`, Tinio stores:
       metadata/
         <first-two-hex-of-key-sha256>/
           <sha256-of-key>.json
+      cors.xml
 ```
 
 The object key is not used as a path component. Both filenames derive from
@@ -234,6 +254,12 @@ keeps the number of files per directory bounded as the object count grows.
 The ETag is an MD5 digest for this implementation's single-part upload path; it
 is not a universal S3 integrity checksum. Streaming checksum validation is
 performed separately when the request uses the supported CRC64/NVME trailer.
+
+Bucket CORS rules are stored as an atomically replaced `cors.xml` file in the
+bucket directory. The configuration is limited to 100 rules and a 64 KiB XML
+request body. Allowed origins support exact matches and `*` wildcards; allowed
+methods are GET, PUT, POST, DELETE, and HEAD. Requested preflight headers must
+match an `AllowedHeader` rule, with case-insensitive wildcard matching.
 
 ## Runtime and deployment
 
@@ -274,8 +300,10 @@ performed separately when the request uses the supported CRC64/NVME trailer.
 | [`protocol.go`](./protocol.go) | Bucket-name validation, S3 error/status mapping, and XML response types for bucket and object listing. |
 | [`sigv4.go`](./sigv4.go) | SigV4 parsing and verification, canonical request construction, signing-key derivation, and streamed SHA-256 body verification. |
 | [`aws_chunked.go`](./aws_chunked.go) | Decoder and CRC64/NVME validation for `STREAMING-UNSIGNED-PAYLOAD-TRAILER` request bodies. |
-| [`store.go`](./store.go) | Filesystem-backed buckets and objects, metadata persistence, atomic temporary-file writes, and listing. |
+| [`cors.go`](./cors.go) | CORS XML rule validation, origin/method/header matching, and unauthenticated browser preflight handling. |
+| [`store.go`](./store.go) | Filesystem-backed buckets and objects, CORS rule persistence, atomic temporary-file writes, and listing. |
 | [`server_test.go`](./server_test.go) | Handler-level bucket/object lifecycle, listing pagination, and failed-payload non-commit tests. |
+| [`cors_test.go`](./cors_test.go) | CORS configuration CRUD, matching preflight/actual responses, and invalid or unmatched rules. |
 | [`sigv4_test.go`](./sigv4_test.go) | SigV4 signing and verification tests, including empty-body curl compatibility and host-port canonicalization. |
 | [`aws_chunked_test.go`](./aws_chunked_test.go) | CRC64/NVME check vector, streaming object upload, checksum failure, and malformed chunk tests. |
 | [`go.mod`](./go.mod) | Go module name and minimum language/toolchain version; the project currently has no external Go dependencies. |
