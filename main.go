@@ -1,6 +1,7 @@
 package main
 
 import (
+	"embed"
 	"errors"
 	"fmt"
 	"io"
@@ -11,6 +12,11 @@ import (
 	"strings"
 	"time"
 )
+
+//go:embed web/*
+var webAssets embed.FS
+
+var webFileServer = http.FileServer(http.FS(webAssets))
 
 type config struct {
 	accessKey string
@@ -63,6 +69,14 @@ type s3Handler struct {
 }
 
 func (h *s3Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path == "/ui" {
+		http.Redirect(w, r, "/ui/", http.StatusPermanentRedirect)
+		return
+	}
+	if strings.HasPrefix(r.URL.Path, "/ui/") {
+		h.serveWebUI(w, r)
+		return
+	}
 	if h.handleCORSPreflight(w, r) {
 		return
 	}
@@ -104,6 +118,28 @@ func (h *s3Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.handleObject(w, r, bucket, key)
+}
+
+func (h *s3Handler) serveWebUI(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		w.Header().Set("Allow", "GET, HEAD")
+		http.Error(w, http.StatusText(http.StatusMethodNotAllowed), http.StatusMethodNotAllowed)
+		return
+	}
+	w.Header().Set("Content-Security-Policy", "default-src 'self'; connect-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+
+	uiPath := strings.TrimPrefix(r.URL.Path, "/ui")
+	if uiPath == "/" {
+		uiPath = "/web/"
+	} else {
+		uiPath = "/web" + uiPath
+	}
+	request := r.Clone(r.Context())
+	request.URL.Path = uiPath
+	request.URL.RawPath = ""
+	webFileServer.ServeHTTP(w, request)
 }
 
 func (h *s3Handler) listBuckets(w http.ResponseWriter) {

@@ -28,6 +28,7 @@ lightweight deployments. It uses path-style URLs and AWS Signature Version 4
 | `GET /{bucket}/{key}` | Read an object |
 | `HEAD /{bucket}/{key}` | Read object metadata |
 | `DELETE /{bucket}/{key}` | Delete an object; deleting a missing key succeeds |
+| `GET /ui/` | Open the browser-based storage console |
 
 Bucket CORS rules are persisted with the bucket and applied to browser
 preflight (`OPTIONS`) requests and matching cross-origin responses. Configure
@@ -53,6 +54,20 @@ actual bucket and object requests still require valid SigV4 authentication.
 Object uploads and downloads stream through the filesystem rather than being
 buffered entirely in memory. An upload's SHA-256 payload hash is checked while
 the body is written; a mismatched body is not committed as an object.
+
+### Web storage console
+
+Open `http://localhost:9000/ui/` to manage buckets and objects in a browser.
+Sign in with the configured S3 access key, secret key, and region. The console
+lists, creates, and deletes buckets; lists objects; and uploads and downloads
+files. Bucket deletion follows S3 behavior and succeeds only when the bucket is
+empty.
+
+The console signs requests in the browser using SigV4 and calls the existing
+S3 API; it adds no unauthenticated management API. The secret key is kept only
+in page memory and is not sent to the server. Use localhost or HTTPS: Web
+Crypto requires a secure browser context, and Tinio's HTTP listener does not
+provide transport encryption.
 
 ### Request handling and authentication
 

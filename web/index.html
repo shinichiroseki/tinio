@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>Tinio Storage Console</title>
+  <link rel="stylesheet" href="/ui/app.css">
+  <script src="/ui/app.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="/ui/" aria-label="Tinio Storage Console home">
+      <span class="brand-mark" aria-hidden="true">T</span>
+      <span>Tinio<span class="brand-subtitle">Storage Console</span></span>
+    </a>
+    <p class="topbar-note">S3-compatible object storage</p>
+  </header>
+
+  <main class="page">
+    <section id="login-panel" class="login-card" aria-labelledby="login-title">
+      <p class="eyebrow">ADMIN ACCESS</p>
+      <h1 id="login-title">Connect to Tinio</h1>
+      <p class="muted">Use the same access key, secret key, and region configured for your S3 client.</p>
+      <form id="login-form">
+        <label for="access-key">Access key</label>
+        <input id="access-key" name="access-key" type="text" autocomplete="username" required>
+        <label for="secret-key">Secret key</label>
+        <input id="secret-key" name="secret-key" type="password" autocomplete="current-password" required>
+        <label for="region">Region</label>
+        <input id="region" name="region" type="text" value="us-east-1" autocomplete="off" required>
+        <button class="primary-button wide-button" type="submit">Connect securely</button>
+      </form>
+      <p id="login-status" class="status" role="status" aria-live="polite"></p>
+      <p class="security-note">Credentials stay in this page's memory. Requests are signed with SigV4 in your browser.</p>
+    </section>
+
+    <section id="console-panel" hidden aria-label="Storage console">
+      <div class="welcome-row">
+        <div>
+          <p class="eyebrow">OBJECT STORAGE</p>
+          <h1>Your buckets</h1>
+          <p class="muted">Create buckets, browse objects, and move files.</p>
+        </div>
+        <button id="logout-button" class="quiet-button" type="button">Sign out</button>
+      </div>
+
+      <div class="console-grid">
+        <aside class="panel bucket-panel" aria-labelledby="buckets-title">
+          <div class="panel-heading">
+            <div>
+              <p class="eyebrow">STORAGE</p>
+              <h2 id="buckets-title">Buckets</h2>
+            </div>
+            <button id="refresh-buckets" class="quiet-button" type="button">Refresh</button>
+          </div>
+          <form id="create-bucket-form" class="inline-form">
+            <label class="sr-only" for="new-bucket-name">New bucket name</label>
+            <input id="new-bucket-name" type="text" placeholder="new-bucket-name" minlength="3" maxlength="63" required>
+            <button class="primary-button" type="submit">Create</button>
+          </form>
+          <ul id="bucket-list" class="bucket-list" aria-label="Buckets"></ul>
+          <p id="empty-buckets" class="empty-note" hidden>No buckets yet. Create one to get started.</p>
+        </aside>
+
+        <section id="objects-panel" class="panel objects-panel" aria-labelledby="objects-title" hidden>
+          <div class="panel-heading">
+            <div>
+              <p class="eyebrow">BUCKET CONTENTS</p>
+              <h2 id="objects-title">Objects</h2>
+              <p id="selected-bucket" class="selected-bucket"></p>
+            </div>
+            <button id="delete-bucket" class="danger-button" type="button">Delete bucket</button>
+          </div>
+
+          <form id="upload-form" class="upload-box">
+            <div class="upload-copy">
+              <strong>Upload a file</strong>
+              <span class="muted">Files stream directly to your bucket.</span>
+            </div>
+            <div class="upload-field">
+              <label for="file-input">Choose file</label>
+              <input id="file-input" type="file" required>
+            </div>
+            <div class="upload-field">
+              <label for="object-key">Object key</label>
+              <input id="object-key" type="text" placeholder="folder/filename.ext" required>
+            </div>
+            <button class="primary-button" type="submit">Upload</button>
+          </form>
+
+          <div class="object-toolbar">
+            <h3>Files <span id="object-count" class="count-pill">0</span></h3>
+            <button id="refresh-objects" class="quiet-button" type="button">Refresh list</button>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr><th scope="col">Object key</th><th scope="col">Size</th><th scope="col">Modified</th><th scope="col"><span class="sr-only">Action</span></th></tr>
+              </thead>
+              <tbody id="object-list"></tbody>
+            </table>
+            <p id="empty-objects" class="empty-note" hidden>This bucket is empty.</p>
+          </div>
+        </section>
+      </div>
+      <p id="app-status" class="status app-status" role="status" aria-live="polite"></p>
+    </section>
+  </main>
+  <footer class="footer">Tinio - Local filesystem-backed S3 storage</footer>
+</body>
+</html>

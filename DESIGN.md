@@ -16,7 +16,9 @@ an S3-style error rather than being emulated.
 ```mermaid
 flowchart TB
     Client["S3 client<br/>External: AWS CLI, curl, SDK"]
+    Browser["Browser console<br/>web/index.html, web/app.js"]
     HTTP["Go net/http listener<br/>main.go: main"]
+    UIAssets["Embedded UI assets<br/>main.go: serveWebUI"]
     Auth["SigV4 verifier<br/>sigv4.go: verifyRequest"]
     Router["Path and method routing<br/>main.go: s3Handler.ServeHTTP"]
     BucketOps["Bucket operations<br/>main.go: listBuckets, handleBucket"]
@@ -30,6 +32,9 @@ flowchart TB
     Volume["Persistent storage<br/>main.go: S3_DATA_DIR<br/>Dockerfile: /data"]
 
     Client -->|"Path-style HTTP + SigV4"| HTTP
+    Browser -->|"GET /ui/"| HTTP
+    HTTP --> UIAssets
+    Browser -->|"SigV4 bucket and object requests"| HTTP
     HTTP --> Auth
     HTTP -->|"Unauthenticated OPTIONS preflight"| CORS
     Auth --> Router
@@ -53,7 +58,8 @@ flowchart TB
 - **HTTP server and router:** `main.go` reads startup configuration, initializes
   the store and `net/http` server, authenticates S3 operations, then routes
   path-style bucket, CORS, and object requests by method. `cors.go` handles
-  browser preflight requests before authentication.
+  browser preflight requests before authentication. `main.go` also serves the
+  embedded static console at `/ui/`.
 - **Protocol layer:** `protocol.go` validates bucket names, defines S3 XML
   response shapes, and translates internal errors into HTTP status codes and
   S3-style XML errors.
@@ -85,6 +91,7 @@ flowchart TB
 | `GET /{bucket}/{key}` | Read an object |
 | `HEAD /{bucket}/{key}` | Read object metadata |
 | `DELETE /{bucket}/{key}` | Delete an object |
+| `GET /ui/` | Serve the embedded browser console |
 
 ### Management plane
 
@@ -105,6 +112,14 @@ authentication, as browsers do not send the actual request's authorization
 headers during preflight. Preflight and cross-origin response headers are
 derived from the persisted rules; CORS does not grant authorization to access
 bucket or object data.
+
+The browser console is static content embedded in the Go binary and served at
+`/ui/`. Its JavaScript signs ordinary S3 requests in the browser with the
+credentials entered by the user; the server does not introduce a second
+management API or session mechanism. The secret exists only in page memory.
+Uploads use SigV4's `UNSIGNED-PAYLOAD` marker so the browser can stream file
+bodies without buffering them to calculate a hash. Use localhost or HTTPS
+because Web Crypto is unavailable to ordinary remote HTTP origins.
 
 ## Request and authentication flow
 
@@ -271,8 +286,8 @@ match an `AllowedHeader` rule, with case-insensitive wildcard matching.
 - The HTTP server uses a 10-second header-read timeout, a 60-second idle
   timeout, and a 1 MiB maximum header size.
 - The Docker build compiles a static Linux executable in a Go Alpine build
-  stage. The runtime stage is BusyBox, runs as UID/GID 65534, exposes port
-  9000, and declares `/data` as a volume.
+  stage, embedding the `web/` assets. The runtime stage is BusyBox, runs as
+  UID/GID 65534, exposes port 9000, and declares `/data` as a volume.
 - Tinio serves plain HTTP only. Put it behind a TLS-terminating reverse proxy
   when encryption in transit is required.
 
@@ -309,4 +324,8 @@ match an `AllowedHeader` rule, with case-insensitive wildcard matching.
 | [`go.mod`](./go.mod) | Go module name and minimum language/toolchain version; the project currently has no external Go dependencies. |
 | [`Dockerfile`](./Dockerfile) | Multi-stage static build and non-root BusyBox runtime image. |
 | [`README.md`](./README.md) | User-facing API overview, build/run instructions, Docker volume usage, configuration, and client examples. |
+| [`web/index.html`](./web/index.html) | Accessible login form and browser-console layout. |
+| [`web/app.js`](./web/app.js) | In-browser SigV4 signing and bucket/object list, create, upload, download, and delete-bucket actions. |
+| [`web/app.css`](./web/app.css) | Responsive styling for the browser console. |
+| [`web_ui_test.go`](./web_ui_test.go) | Embedded console asset, security-header, and HTTP-method tests. |
 | `DESIGN.md` | This developer-oriented architecture and implementation document. |
