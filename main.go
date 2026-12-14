@@ -105,7 +105,7 @@ func (h *s3Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeS3Error(w, errInternal)
 		return
 	}
-	if hasKey && r.URL.Query().Has("cors") {
+	if hasKey && (r.URL.Query().Has("cors") || r.URL.Query().Has("versioning") || r.URL.Query().Has("versions")) {
 		writeS3Error(w, errInvalidArgument)
 		return
 	}
@@ -158,6 +158,22 @@ func (h *s3Handler) handleBucket(w http.ResponseWriter, r *http.Request, bucket 
 			return
 		}
 		h.handleBucketCORS(w, r, bucket)
+		return
+	}
+	if r.URL.Query().Has("versioning") {
+		if r.URL.Query().Get("versioning") != "" {
+			writeS3Error(w, errInvalidArgument)
+			return
+		}
+		h.handleBucketVersioning(w, r, bucket)
+		return
+	}
+	if r.URL.Query().Has("versions") {
+		if r.URL.Query().Get("versions") != "" {
+			writeS3Error(w, errInvalidArgument)
+			return
+		}
+		h.listObjectVersions(w, r, bucket)
 		return
 	}
 	switch r.Method {
@@ -316,6 +332,10 @@ func (h *s3Handler) handleObject(w http.ResponseWriter, r *http.Request, bucket,
 	}
 	switch r.Method {
 	case http.MethodPut:
+		if r.URL.Query().Has("versionId") {
+			writeS3Error(w, errInvalidArgument)
+			return
+		}
 		contentType := r.Header.Get("Content-Type")
 		if contentType == "" {
 			contentType = "application/octet-stream"
@@ -327,18 +347,31 @@ func (h *s3Handler) handleObject(w http.ResponseWriter, r *http.Request, bucket,
 			} else if errors.Is(err, errInvalidAuth) {
 				writeS3Error(w, errInvalidAuth)
 			} else {
+				log.Printf("put object: %v", err)
 				writeS3Error(w, errInternal)
 			}
 			return
 		}
 		w.Header().Set("ETag", `"`+info.ETag+`"`)
+		setVersionHeaders(w, info)
 		w.WriteHeader(http.StatusOK)
 	case http.MethodGet, http.MethodHead:
-		info, body, err := h.store.getObject(bucket, key)
+		versionID, err := requestedVersionID(r)
 		if err != nil {
-			if errors.Is(err, errNoSuchKey) {
-				writeS3Error(w, errNoSuchKey)
+			writeS3Error(w, err)
+			return
+		}
+		info, body, err := h.store.getObjectVersion(bucket, key, versionID)
+		if err != nil {
+			setVersionHeaders(w, info)
+			if errors.Is(err, errDeleteMarkerVersion) {
+				w.Header().Set("Allow", "DELETE")
+			}
+			if errors.Is(err, errNoSuchKey) || errors.Is(err, errNoSuchVersion) ||
+				errors.Is(err, errDeleteMarkerVersion) || errors.Is(err, errInvalidArgument) {
+				writeS3Error(w, err)
 			} else {
+				log.Printf("read object: %v", err)
 				writeS3Error(w, errInternal)
 			}
 			return
@@ -350,6 +383,7 @@ func (h *s3Handler) handleObject(w http.ResponseWriter, r *http.Request, bucket,
 		if info.ContentType != "" {
 			w.Header().Set("Content-Type", info.ContentType)
 		}
+		setVersionHeaders(w, info)
 		if r.Method == http.MethodHead {
 			w.WriteHeader(http.StatusOK)
 			return
@@ -359,9 +393,22 @@ func (h *s3Handler) handleObject(w http.ResponseWriter, r *http.Request, bucket,
 			log.Printf("write object response: %v", err)
 		}
 	case http.MethodDelete:
-		if err := h.store.deleteObject(bucket, key); err != nil {
+		versionID, err := requestedVersionID(r)
+		if err != nil {
+			writeS3Error(w, err)
+			return
+		}
+		result, err := h.store.deleteObject(bucket, key, versionID)
+		if err != nil {
+			log.Printf("delete object: %v", err)
 			writeS3Error(w, errInternal)
 			return
+		}
+		if result.VersionID != "" {
+			w.Header().Set("x-amz-version-id", result.VersionID)
+		}
+		if result.DeleteMarker {
+			w.Header().Set("x-amz-delete-marker", "true")
 		}
 		w.WriteHeader(http.StatusNoContent)
 	default:

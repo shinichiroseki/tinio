@@ -80,6 +80,12 @@ func writeS3Error(w http.ResponseWriter, err error) {
 		status, code, message = http.StatusNotFound, "NoSuchBucket", "The specified bucket does not exist."
 	case errors.Is(err, errNoSuchKey):
 		status, code, message = http.StatusNotFound, "NoSuchKey", "The specified key does not exist."
+	case errors.Is(err, errNoSuchVersion):
+		status, code, message = http.StatusNotFound, "NoSuchVersion", "The specified version does not exist."
+	case errors.Is(err, errDeleteMarkerVersion):
+		status, code, message = http.StatusMethodNotAllowed, "MethodNotAllowed", "The specified method is not allowed against this resource."
+	case errors.Is(err, errMalformedXML):
+		status, code, message = http.StatusBadRequest, "MalformedXML", "The XML you provided was not well-formed or did not validate against our published schema."
 	case errors.Is(err, errNoSuchCORSConfiguration):
 		status, code, message = http.StatusNotFound, "NoSuchCORSConfiguration", "The CORS configuration does not exist."
 	case errors.Is(err, errCORSForbidden):

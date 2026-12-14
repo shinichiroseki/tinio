@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -27,6 +28,11 @@ var (
 
 type store struct {
 	root string
+
+	// keyLocks serialize mutations, and consistent reads, of one key's versions.
+	keyLocks [256]sync.RWMutex
+	seqMu    sync.Mutex
+	lastSeq  int64
 }
 
 type objectInfo struct {
@@ -35,6 +41,16 @@ type objectInfo struct {
 	Size        int64     `json:"size"`
 	ContentType string    `json:"content_type,omitempty"`
 	Modified    time.Time `json:"modified"`
+
+	// VersionID is empty for the "null" version, which is what objects written
+	// while a bucket is unversioned or suspended receive.
+	VersionID    string `json:"version_id,omitempty"`
+	DeleteMarker bool   `json:"delete_marker,omitempty"`
+	Seq          int64  `json:"seq,omitempty"`
+
+	// Versioned records that the bucket had versioning enabled or suspended
+	// when the value was produced. It is never persisted.
+	Versioned bool `json:"-"`
 }
 
 func newStore(root string) (*store, error) {
@@ -99,6 +115,13 @@ func (s *store) listBuckets() ([]bucketEntry, error) {
 func (s *store) deleteBucket(bucket string) error {
 	if !s.bucketExists(bucket) {
 		return errNoSuchBucket
+	}
+	hasVersions, err := hasJSONFile(filepath.Join(s.bucketPath(bucket), "versions"))
+	if err != nil {
+		return err
+	}
+	if hasVersions {
+		return errBucketNotEmpty
 	}
 	entries, err := os.ReadDir(filepath.Join(s.bucketPath(bucket), "metadata"))
 	if err != nil {
@@ -212,56 +235,12 @@ func (s *store) putObject(bucket, key, contentType string, body io.Reader) (obje
 		ETag:        hex.EncodeToString(md5Hash.Sum(nil)),
 		Size:        written,
 		ContentType: contentType,
-		Modified:    time.Now().UTC(),
 	}
-	metadata, err := json.Marshal(info)
-	if err != nil {
-		return objectInfo{}, err
-	}
-	if err := os.Rename(dataTempName, dataPath); err != nil {
-		return objectInfo{}, err
-	}
-	if err := writeAtomic(metadataPath, metadata); err != nil {
-		return objectInfo{}, err
-	}
-	return info, nil
+	return s.commitObject(bucket, key, dataTempName, info)
 }
 
 func (s *store) getObject(bucket, key string) (objectInfo, *os.File, error) {
-	dataPath, metadataPath := s.objectPaths(bucket, key)
-	raw, err := os.ReadFile(metadataPath)
-	if errors.Is(err, os.ErrNotExist) {
-		return objectInfo{}, nil, errNoSuchKey
-	}
-	if err != nil {
-		return objectInfo{}, nil, err
-	}
-	var info objectInfo
-	if err := json.Unmarshal(raw, &info); err != nil {
-		return objectInfo{}, nil, err
-	}
-	if info.Key != key {
-		return objectInfo{}, nil, errNoSuchKey
-	}
-	body, err := os.Open(dataPath)
-	if errors.Is(err, os.ErrNotExist) {
-		return objectInfo{}, nil, errNoSuchKey
-	}
-	if err != nil {
-		return objectInfo{}, nil, err
-	}
-	return info, body, nil
-}
-
-func (s *store) deleteObject(bucket, key string) error {
-	dataPath, metadataPath := s.objectPaths(bucket, key)
-	if err := os.Remove(dataPath); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	if err := os.Remove(metadataPath); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	return nil
+	return s.getObjectVersion(bucket, key, "")
 }
 
 type objectListOptions struct {

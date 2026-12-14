@@ -450,6 +450,86 @@ input:focus {
   overflow-wrap: anywhere;
 }
 
+.versioning-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 0 0 16px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: #fbfdfd;
+}
+
+.versioning-bar .eyebrow {
+  margin-bottom: 4px;
+}
+
+.versioning-status {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--muted);
+}
+
+.versioning-status[data-state="Enabled"] {
+  color: #08705e;
+}
+
+.versioning-status[data-state="Suspended"] {
+  color: #8a5a00;
+}
+
+.toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  color: #35505e;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.version-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 4px;
+}
+
+.version-id {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.badge {
+  padding: 2px 7px;
+  border-radius: 99px;
+  font-family: inherit;
+  font-size: 10px;
+  font-weight: 750;
+}
+
+.badge-latest {
+  color: #08705e;
+  background: var(--teal-soft);
+}
+
+.badge-marker {
+  color: var(--danger);
+  background: var(--danger-soft);
+}
+
+.version-row[data-latest="false"] .object-key > span:first-child {
+  color: #71838c;
+}
+
+.version-row[data-marker="true"] .object-key > span:first-child {
+  text-decoration: line-through;
+}
+
 .object-toolbar {
   display: flex;
   align-items: center;

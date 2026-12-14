@@ -4,7 +4,16 @@
   const encoder = new TextEncoder();
   const signedHeaders = "host;x-amz-content-sha256;x-amz-date";
   const emptyPayloadHash = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
-  const state = { accessKey: "", secretKey: "", region: "", bucket: "", prefix: "", selectedKeys: new Set() };
+  const state = {
+    accessKey: "",
+    secretKey: "",
+    region: "",
+    bucket: "",
+    prefix: "",
+    selectedKeys: new Set(),
+    versioning: "",
+    showVersions: false,
+  };
 
   const loginPanel = document.querySelector("#login-panel");
   const consolePanel = document.querySelector("#console-panel");
@@ -172,21 +181,30 @@
     document.querySelector("#empty-buckets").hidden = buckets.length > 0;
     if (selectBucket && buckets.includes(selectBucket)) {
       if (state.bucket !== selectBucket) {
-        state.prefix = "";
+        resetBucketView();
       }
       state.bucket = selectBucket;
     } else if (state.bucket && !buckets.includes(state.bucket)) {
       state.bucket = "";
-      state.prefix = "";
+      resetBucketView();
     }
     updateBucketSelection();
     if (state.bucket) {
       updateFolderNavigation();
+      await loadVersioning();
       await listObjects();
     } else {
       objectsPanel.hidden = true;
     }
     return buckets;
+  }
+
+  function resetBucketView() {
+    state.prefix = "";
+    state.selectedKeys.clear();
+    state.versioning = "";
+    state.showVersions = false;
+    updateVersioningUI();
   }
 
   function updateBucketSelection() {
@@ -199,19 +217,82 @@
 
   async function selectBucketView(bucket) {
     if (state.bucket !== bucket) {
-      state.prefix = "";
+      resetBucketView();
     }
     state.bucket = bucket;
     state.selectedKeys.clear();
     updateBucketSelection();
     updateFolderNavigation();
+    await loadVersioning();
     await listObjects();
+  }
+
+  function updateVersioningUI() {
+    const labels = { Enabled: "Versioning enabled", Suspended: "Versioning suspended" };
+    document.querySelector("#versioning-status").textContent = labels[state.versioning] || "Versioning off";
+    document.querySelector("#versioning-status").dataset.state = state.versioning || "Off";
+    document.querySelector("#enable-versioning").hidden = state.versioning === "Enabled";
+    document.querySelector("#suspend-versioning").hidden = state.versioning !== "Enabled";
+    document.querySelector("#versions-toggle").hidden = state.versioning === "";
+    document.querySelector("#show-versions").checked = state.showVersions;
+  }
+
+  async function loadVersioning() {
+    const bucket = state.bucket;
+    const response = await signedRequest("GET", bucketPath(bucket), [["versioning", ""]]);
+    const status = textOf(parseXML(await response.text()), "Status");
+    if (state.bucket !== bucket) {
+      return;
+    }
+    state.versioning = status;
+    if (!status) {
+      state.showVersions = false;
+    }
+    updateVersioningUI();
+  }
+
+  async function setVersioning(status) {
+    const bucket = state.bucket;
+    const body = `<VersioningConfiguration xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Status>${status}</Status></VersioningConfiguration>`;
+    await signedRequest("PUT", bucketPath(bucket), [["versioning", ""]], body, "application/xml");
+    await loadVersioning();
+    await listObjects();
+    setStatus(
+      appStatus,
+      status === "Enabled"
+        ? "Versioning enabled. Overwrites and deletes now keep earlier versions."
+        : "Versioning suspended. Existing versions are kept; new writes replace the null version.",
+      "success",
+    );
+  }
+
+  // Wording appended to delete confirmations and results while versioning is on.
+  function versionedDeleteNote() {
+    if (state.versioning === "Enabled") {
+      return " Versioning is on, so a delete marker is added and earlier versions are kept.";
+    }
+    if (state.versioning === "Suspended") {
+      return " Versioning is suspended: a delete marker replaces the null version, and versions created earlier are kept.";
+    }
+    return " This cannot be undone.";
+  }
+
+  function versionedDeleteStatusNote() {
+    return state.versioning ? " Delete markers were added." : "";
   }
 
   async function listObjects() {
     if (!state.bucket) {
       return;
     }
+    if (state.showVersions) {
+      await listAllVersions();
+    } else {
+      await listCurrentObjects();
+    }
+  }
+
+  async function listCurrentObjects() {
     setStatus(appStatus, `Loading objects in ${state.bucket}...`);
     const objects = [];
     const folders = new Set();
@@ -270,6 +351,83 @@
     renderObjects(objects, Array.from(folders));
     const count = objects.length + folders.size;
     setStatus(appStatus, `Loaded ${count} entr${count === 1 ? "y" : "ies"}.`, "success");
+  }
+
+  async function listAllVersions() {
+    setStatus(appStatus, `Loading versions in ${state.bucket}...`);
+    const versions = [];
+    const folders = new Set();
+    let keyMarker = "";
+    let versionMarker = "";
+    const seenMarkers = new Set();
+    for (let page = 0; page < 10000; page += 1) {
+      const query = [
+        ["delimiter", "/"],
+        ["max-keys", "1000"],
+        ["prefix", state.prefix],
+        ["versions", ""],
+      ];
+      if (keyMarker) {
+        query.push(["key-marker", keyMarker]);
+        if (versionMarker) {
+          query.push(["version-id-marker", versionMarker]);
+        }
+      }
+      const response = await signedRequest("GET", bucketPath(state.bucket), query);
+      const document = parseXML(await response.text());
+      for (const tag of ["Version", "DeleteMarker"]) {
+        for (const entry of elements(document, tag)) {
+          const key = textOf(entry, "Key");
+          if (key === state.prefix && key.endsWith("/")) {
+            continue;
+          }
+          versions.push({
+            key,
+            versionId: textOf(entry, "VersionId"),
+            isLatest: textOf(entry, "IsLatest") === "true",
+            deleteMarker: tag === "DeleteMarker",
+            size: Number(textOf(entry, "Size")),
+            modified: textOf(entry, "LastModified"),
+          });
+        }
+      }
+      for (const commonPrefix of elements(document, "CommonPrefixes")) {
+        const prefix = textOf(commonPrefix, "Prefix");
+        if (prefix.startsWith(state.prefix) && prefix !== state.prefix) {
+          folders.add(prefix);
+        }
+      }
+      if (textOf(document, "IsTruncated") !== "true") {
+        break;
+      }
+      keyMarker = textOf(document, "NextKeyMarker");
+      versionMarker = textOf(document, "NextVersionIdMarker");
+      const marker = `${keyMarker}\u0000${versionMarker}`;
+      if (!keyMarker || seenMarkers.has(marker)) {
+        throw new Error("The server returned an invalid version-listing marker.");
+      }
+      seenMarkers.add(marker);
+      if (page === 9999) {
+        throw new Error("The listing is too large to display in one view.");
+      }
+    }
+    // Versions and delete markers arrive in separate groups; order each key's
+    // entries latest first, then newest first.
+    versions.sort((a, b) => {
+      if (a.key !== b.key) {
+        return a.key < b.key ? -1 : 1;
+      }
+      if (a.isLatest !== b.isLatest) {
+        return a.isLatest ? -1 : 1;
+      }
+      return Date.parse(b.modified) - Date.parse(a.modified) || 0;
+    });
+    renderVersions(versions, Array.from(folders));
+    setStatus(
+      appStatus,
+      `Loaded ${versions.length} version${versions.length === 1 ? "" : "s"} and ${folders.size} folder${folders.size === 1 ? "" : "s"}.`,
+      "success",
+    );
   }
 
   async function listObjectKeys(bucket, prefix) {
@@ -432,8 +590,109 @@
     updateSelectionUI();
   }
 
-  async function startObjectDownload(bucket, key) {
-    const response = await signedRequest("GET", objectPath(bucket, key));
+  function shortVersionId(versionId) {
+    return versionId.length > 12 ? `${versionId.slice(0, 8)}…${versionId.slice(-4)}` : versionId;
+  }
+
+  // Version view: one row per version or delete marker, with no bulk selection.
+  function renderVersions(versions, folders) {
+    objectList.replaceChildren();
+    state.selectedKeys.clear();
+    for (const prefix of folders.sort()) {
+      const row = document.createElement("tr");
+      row.className = "folder-row";
+      row.append(document.createElement("td"));
+      const nameCell = document.createElement("td");
+      const name = prefix.slice(state.prefix.length).replace(/\/$/, "");
+      const open = document.createElement("button");
+      open.className = "folder-open";
+      open.type = "button";
+      open.textContent = `${name}/`;
+      open.setAttribute("aria-label", `Open folder ${name}`);
+      open.addEventListener("click", () => runWithStatus(open, async () => {
+        state.prefix = prefix;
+        state.selectedKeys.clear();
+        updateFolderNavigation();
+        await listObjects();
+      }));
+      nameCell.append(open);
+      const sizeCell = document.createElement("td");
+      sizeCell.textContent = "Folder";
+      const modifiedCell = document.createElement("td");
+      modifiedCell.textContent = "-";
+      row.append(nameCell, sizeCell, modifiedCell, document.createElement("td"));
+      objectList.append(row);
+    }
+
+    for (const version of versions) {
+      const row = document.createElement("tr");
+      row.className = "version-row";
+      row.dataset.latest = String(version.isLatest);
+      row.dataset.marker = String(version.deleteMarker);
+      row.append(document.createElement("td"));
+
+      const keyCell = document.createElement("td");
+      keyCell.className = "object-key";
+      const keyName = document.createElement("span");
+      keyName.textContent = version.key.slice(state.prefix.length);
+      const meta = document.createElement("span");
+      meta.className = "version-meta";
+      const id = document.createElement("code");
+      id.className = "version-id";
+      id.textContent = shortVersionId(version.versionId);
+      id.title = version.versionId;
+      meta.append(id);
+      if (version.isLatest) {
+        const badge = document.createElement("span");
+        badge.className = "badge badge-latest";
+        badge.textContent = "Latest";
+        meta.append(badge);
+      }
+      if (version.deleteMarker) {
+        const badge = document.createElement("span");
+        badge.className = "badge badge-marker";
+        badge.textContent = "Delete marker";
+        meta.append(badge);
+      }
+      keyCell.append(keyName, meta);
+
+      const sizeCell = document.createElement("td");
+      sizeCell.textContent = version.deleteMarker ? "-" : formatSize(version.size);
+      const modifiedCell = document.createElement("td");
+      const modified = new Date(version.modified);
+      modifiedCell.textContent = Number.isNaN(modified.getTime()) ? version.modified : modified.toLocaleString();
+
+      const actionCell = document.createElement("td");
+      if (!version.deleteMarker) {
+        const download = document.createElement("button");
+        download.className = "quiet-button download-button";
+        download.type = "button";
+        download.textContent = "Download";
+        download.setAttribute("aria-label", `Download version ${version.versionId} of ${version.key}`);
+        download.addEventListener("click", () => downloadObject(version.key, download, version.versionId));
+        actionCell.append(download);
+      }
+      const remove = document.createElement("button");
+      remove.className = "danger-button delete-button";
+      remove.type = "button";
+      remove.textContent = version.deleteMarker ? "Remove marker" : "Delete version";
+      remove.setAttribute(
+        "aria-label",
+        `${version.deleteMarker ? "Remove delete marker" : "Permanently delete version"} ${version.versionId} of ${version.key}`,
+      );
+      remove.addEventListener("click", () => deleteVersion(version, remove));
+      actionCell.append(remove);
+
+      row.append(keyCell, sizeCell, modifiedCell, actionCell);
+      objectList.append(row);
+    }
+    document.querySelector("#object-count").textContent = String(versions.length + folders.length);
+    document.querySelector("#empty-objects").hidden = versions.length + folders.length > 0;
+    updateSelectionUI();
+  }
+
+  async function startObjectDownload(bucket, key, versionId = "") {
+    const response = await signedRequest("GET", objectPath(bucket, key), versionId ? [["versionId", versionId]] : []);
     const blob = await response.blob();
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
@@ -445,12 +704,13 @@
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
-  async function downloadObject(key, button) {
+  async function downloadObject(key, button, versionId = "") {
     button.disabled = true;
-    setStatus(appStatus, `Downloading ${key}...`);
+    const label = versionId ? `${key} (version ${shortVersionId(versionId)})` : key;
+    setStatus(appStatus, `Downloading ${label}...`);
     try {
-      await startObjectDownload(state.bucket, key);
-      setStatus(appStatus, `Downloaded ${key}.`, "success");
+      await startObjectDownload(state.bucket, key, versionId);
+      setStatus(appStatus, `Downloaded ${label}.`, "success");
     } catch (error) {
       setStatus(appStatus, error.message, "error");
     } finally {
@@ -525,26 +785,52 @@
   async function deleteObject(key, button) {
     const bucket = state.bucket;
     const prefix = state.prefix;
-    if (!confirm(`Delete file "${key}"? This cannot be undone.`)) {
+    if (!confirm(`Delete file "${key}"?${versionedDeleteNote()}`)) {
       return;
     }
     await runWithStatus(button, async () => {
       await deleteKeysAndRefresh(bucket, prefix, [key]);
-      setStatus(appStatus, `Deleted ${key}.`, "success");
+      setStatus(appStatus, `Deleted ${key}.${versionedDeleteStatusNote()}`, "success");
+    });
+  }
+
+  async function deleteVersion(version, button) {
+    const bucket = state.bucket;
+    const prefix = state.prefix;
+    const message = version.deleteMarker
+      ? `Remove the delete marker for "${version.key}"? The previous version becomes visible again.`
+      : `Permanently delete version ${version.versionId} of "${version.key}"? This cannot be undone.`;
+    if (!confirm(message)) {
+      return;
+    }
+    await runWithStatus(button, async () => {
+      await signedRequest("DELETE", objectPath(bucket, version.key), [["versionId", version.versionId]]);
+      if (state.bucket === bucket && state.prefix === prefix) {
+        await listObjects();
+      }
+      setStatus(
+        appStatus,
+        version.deleteMarker ? `Removed the delete marker for ${version.key}.` : `Permanently deleted a version of ${version.key}.`,
+        "success",
+      );
     });
   }
 
   async function deleteFolder(prefix, button) {
     const bucket = state.bucket;
     const currentPrefix = state.prefix;
-    if (!confirm(`Delete folder "${prefix}" and all objects beneath it recursively? This cannot be undone.`)) {
+    if (!confirm(`Delete folder "${prefix}" and all objects beneath it recursively?${versionedDeleteNote()}`)) {
       return;
     }
     await runWithStatus(button, async () => {
       const keys = await listObjectKeys(bucket, prefix);
       const deleted = await deleteKeysAndRefresh(bucket, currentPrefix, keys);
       const name = prefix.slice(currentPrefix.length);
-      setStatus(appStatus, `Deleted folder ${name} and ${deleted} object${deleted === 1 ? "" : "s"}.`, "success");
+      setStatus(
+        appStatus,
+        `Deleted folder ${name} and ${deleted} object${deleted === 1 ? "" : "s"}.${versionedDeleteStatusNote()}`,
+        "success",
+      );
     });
   }
 
@@ -552,7 +838,10 @@
     const bucket = state.bucket;
     const prefix = state.prefix;
     const keys = Array.from(state.selectedKeys);
-    if (keys.length === 0 || !confirm(`Delete ${keys.length} selected file${keys.length === 1 ? "" : "s"}? This cannot be undone.`)) {
+    if (
+      keys.length === 0 ||
+      !confirm(`Delete ${keys.length} selected file${keys.length === 1 ? "" : "s"}?${versionedDeleteNote()}`)
+    ) {
       return;
     }
     await runWithStatus(button, async () => {
@@ -561,7 +850,7 @@
         state.selectedKeys.clear();
       }
       updateSelectionUI();
-      setStatus(appStatus, `Deleted ${deleted} file${deleted === 1 ? "" : "s"}.`, "success");
+      setStatus(appStatus, `Deleted ${deleted} file${deleted === 1 ? "" : "s"}.${versionedDeleteStatusNote()}`, "success");
     });
   }
 
@@ -627,16 +916,44 @@
     runWithStatus(event.currentTarget, () => listObjects());
   });
 
+  document.querySelector("#enable-versioning").addEventListener("click", (event) => {
+    runWithStatus(event.currentTarget, () => setVersioning("Enabled"));
+  });
+
+  document.querySelector("#suspend-versioning").addEventListener("click", (event) => {
+    if (!confirm("Suspend versioning? Existing versions are kept, but new writes and deletes will replace the null version.")) {
+      return;
+    }
+    runWithStatus(event.currentTarget, () => setVersioning("Suspended"));
+  });
+
+  document.querySelector("#show-versions").addEventListener("change", (event) => {
+    const checkbox = event.currentTarget;
+    state.showVersions = checkbox.checked;
+    state.selectedKeys.clear();
+    runWithStatus(checkbox, async () => {
+      try {
+        await listObjects();
+      } catch (error) {
+        state.showVersions = !checkbox.checked;
+        checkbox.checked = state.showVersions;
+        throw error;
+      }
+    });
+  });
+
   document.querySelector("#delete-bucket").addEventListener("click", (event) => {
-    if (!state.bucket || !confirm(`Delete bucket "${state.bucket}"? The bucket must be empty.`)) {
+    if (
+      !state.bucket ||
+      !confirm(`Delete bucket "${state.bucket}"? The bucket must be empty, including old versions and delete markers.`)
+    ) {
       return;
     }
     const bucket = state.bucket;
     runWithStatus(event.currentTarget, async () => {
       await signedRequest("DELETE", bucketPath(bucket));
       state.bucket = "";
-      state.prefix = "";
-      state.selectedKeys.clear();
+      resetBucketView();
       await listBuckets();
       setStatus(appStatus, `Deleted bucket ${bucket}.`, "success");
     });
@@ -808,8 +1125,7 @@
     state.secretKey = "";
     state.region = "";
     state.bucket = "";
-    state.prefix = "";
-    state.selectedKeys.clear();
+    resetBucketView();
     bucketList.replaceChildren();
     objectList.replaceChildren();
     loginPanel.hidden = false;

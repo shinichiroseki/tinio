@@ -23,11 +23,14 @@ lightweight deployments. It uses path-style URLs and AWS Signature Version 4
 | `PUT /{bucket}?cors` | Create or replace the bucket CORS rules |
 | `GET /{bucket}?cors` | Read the bucket CORS rules |
 | `DELETE /{bucket}?cors` | Delete the bucket CORS rules |
+| `PUT /{bucket}?versioning` | Enable or suspend bucket versioning |
+| `GET /{bucket}?versioning` | Read the bucket versioning status |
+| `GET /{bucket}?versions` | List object versions and delete markers, with prefix, delimiter, markers, and pagination |
 | `OPTIONS /{bucket}/{key}` | Evaluate a browser CORS preflight (no SigV4 required) |
-| `PUT /{bucket}/{key}` | Write or replace an object |
-| `GET /{bucket}/{key}` | Read an object |
-| `HEAD /{bucket}/{key}` | Read object metadata |
-| `DELETE /{bucket}/{key}` | Delete an object; deleting a missing key succeeds |
+| `PUT /{bucket}/{key}` | Write or replace an object (creates a new version when versioning is enabled) |
+| `GET /{bucket}/{key}` | Read an object; add `?versionId=` to read a specific version |
+| `HEAD /{bucket}/{key}` | Read object metadata; add `?versionId=` for a specific version |
+| `DELETE /{bucket}/{key}` | Delete an object; deleting a missing key succeeds. With versioning on, adds a delete marker; with `?versionId=`, permanently removes that version |
 | `GET /ui/` | Open the browser-based storage console |
 
 Bucket CORS rules are persisted with the bucket and applied to browser
@@ -51,6 +54,53 @@ Rules support `AllowedOrigin`, `AllowedMethod`, `AllowedHeader`,
 `ExposeHeader`, and `MaxAgeSeconds`. CORS does not grant S3 authorization:
 actual bucket and object requests still require valid SigV4 authentication.
 
+### Bucket versioning
+
+Versioning is configured per bucket and is off until enabled. Once enabled it
+can be suspended but not switched off again, as in S3.
+
+```sh
+aws s3api put-bucket-versioning \
+  --bucket example-bucket \
+  --versioning-configuration Status=Enabled \
+  --endpoint-url http://localhost:9000 \
+  --region us-east-1
+
+aws s3api list-object-versions \
+  --bucket example-bucket \
+  --endpoint-url http://localhost:9000 \
+  --region us-east-1
+
+aws s3api get-object \
+  --bucket example-bucket --key report.txt --version-id <version-id> report-old.txt \
+  --endpoint-url http://localhost:9000 \
+  --region us-east-1
+```
+
+Behavior follows S3:
+
+- **Enabled:** every `PUT` creates a new version and returns its ID in
+  `x-amz-version-id`. A `DELETE` without a version ID creates a *delete
+  marker*: the key disappears from `ListObjectsV2` and plain `GET`/`HEAD`
+  return `404` with `x-amz-delete-marker: true`, but earlier versions remain.
+- **Specific versions:** `GET`, `HEAD`, and `DELETE` accept `?versionId=`.
+  Deleting a version (or a delete marker) removes it permanently; removing the
+  newest delete marker, or the current version, makes the next newest version
+  current again. Reading a delete marker by version ID returns `405`.
+- **Suspended:** existing versions are kept. New writes and deletes replace the
+  single *null* version (`versionId=null`) instead of adding versions.
+- **Objects that existed before versioning was enabled** become the `null`
+  version.
+- **Bucket deletion** requires that every version and delete marker has been
+  removed, not just the current objects.
+
+Version IDs are 32 hexadecimal characters that sort by creation time on the
+server clock. `ListObjectVersions` supports `prefix`, `delimiter`,
+`key-marker`, `version-id-marker`, and `max-keys` (up to 1000). MFA Delete,
+lifecycle expiration of old versions, and `CopyObject` are not implemented; to
+restore an older version, remove the newer versions or delete marker, or
+download the old version and upload it again.
+
 Object uploads and downloads stream through the filesystem rather than being
 buffered entirely in memory. An upload's SHA-256 payload hash is checked while
 the body is written; a mismatched body is not committed as an object.
@@ -65,7 +115,15 @@ delete folders recursively after confirmation. Multiple downloads are started
 as individual browser downloads. The console can also create and navigate
 folders inside a bucket; folders are represented as S3 key prefixes and
 zero-byte marker objects. Bucket deletion follows S3 behavior and succeeds
-only when the bucket is empty.
+only when the bucket is empty, including any old versions and delete markers.
+
+Each bucket shows its versioning status with buttons to enable or suspend
+versioning. Once a bucket has versioning, **Show all versions** lists every
+version and delete marker (with its version ID, a *Latest* badge, and a
+*Delete marker* badge) so that individual versions can be downloaded or
+permanently deleted, and delete markers removed to restore a file. While
+versioning is on, ordinary **Delete** actions add delete markers and keep
+earlier versions; the confirmation dialogs say so.
 
 The console signs requests in the browser using SigV4 and calls the existing
 S3 API; it adds no unauthenticated management API. The secret key is kept only
@@ -82,8 +140,9 @@ provide transport encryption.
 3. For a hexadecimal payload hash, the request body is checked as it streams.
    `UNSIGNED-PAYLOAD` is also accepted; in that mode the body itself is not
    integrity-checked.
-4. Paths are routed to bucket, CORS, or object operations. Browser preflight
-   `OPTIONS` requests are evaluated against CORS rules before authentication.
+4. Paths are routed to bucket, CORS, versioning, or object operations. Browser
+   preflight `OPTIONS` requests are evaluated against CORS rules before
+   authentication.
    Bucket names are validated before they are used in filesystem paths; object
    keys are not used as paths.
 5. Storage results are returned as S3-style status codes and XML responses.
@@ -95,7 +154,7 @@ authorization model.
 ### Storage layout and behavior
 
 `S3_DATA_DIR` contains a `buckets` directory, with separate object data,
-metadata, and optional CORS rules for each bucket:
+metadata, optional CORS rules, and versioning state for each bucket:
 
 ```text
 <data-dir>/
@@ -103,25 +162,37 @@ metadata, and optional CORS rules for each bucket:
     <bucket>/
       objects/<hash-prefix>/<sha256-of-key>
       metadata/<hash-prefix>/<sha256-of-key>.json
+      versions/<hash-prefix>/<sha256-of-key>/<version-id>.json
+      versions/<hash-prefix>/<sha256-of-key>/<version-id>.data
+      versioning.json
       cors.xml
 ```
 
 The object key is stored in its JSON metadata. Hash-derived file names avoid
 path traversal and filesystem component-length issues. Metadata records include
-the key, size, MD5 ETag, content type, and modification time. ETags are MD5
-digests for single-part uploads; they are not a general content-integrity
-guarantee for other S3 upload modes.
+the key, size, MD5 ETag, content type, modification time, and, for versioned
+objects, the version ID. ETags are MD5 digests for single-part uploads; they are
+not a general content-integrity guarantee for other S3 upload modes.
+
+The `objects/` and `metadata/` entries always hold the *current* version of a
+key, exactly as in an unversioned bucket. When a version stops being current,
+or a delete marker is created, its files move to `versions/` (delete markers
+have a `.json` file only). `versioning.json` appears once versioning has been
+configured. Deleting the current version moves the newest remaining version back
+into `objects/` and `metadata/`.
 
 Uploads are written to temporary files in the destination directory. After
 the body is fully read and its payload hash passes, the data and metadata files
 are renamed into place. A failure between those renames can leave data and
 metadata out of sync; this design does not provide transactional storage or a
-crash-recovery journal.
+crash-recovery journal. Within the single server process, writes and deletes
+to the same key are serialized with striped locks so concurrent versioned
+writes cannot interleave.
 
 The filesystem is the source of truth. Listing walks the metadata tree and
-sorts matching keys in memory, so listing cost grows with object count. The
-service is intended for modest deployments, not large-scale or multi-node
-storage.
+sorts matching keys in memory, so listing cost grows with object count; version
+listings also walk the `versions/` tree. The service is intended for modest
+deployments, not large-scale or multi-node storage.
 
 ### Listing behavior
 
@@ -129,16 +200,19 @@ Listings support `prefix`, `delimiter`, and `max-keys` (up to 1000). List V2
 supports `start-after` and a continuation token. The token encodes the last key
 or common prefix and is an implementation detail, not a durable cursor across
 storage changes. Legacy `marker` is accepted. Delimiters group keys into common
-prefixes.
+prefixes. Object listings show only current versions; keys whose newest version
+is a delete marker are omitted.
 
 The listing response includes object size, modification time, quoted ETag, and
-`STANDARD` storage class.
+`STANDARD` storage class. `?versions` listings return `Version` and
+`DeleteMarker` entries, newest version first for each key, with `IsLatest`.
 
 ### Limitations and future work
 
-Multipart upload, bucket versioning, ACLs, bucket policies, virtual-host-style
+Multipart upload, ACLs, bucket policies, virtual-host-style
 addressing, presigned URLs, range and conditional requests, and most of the S3
-API are not implemented. TLS is not provided; use a reverse proxy for HTTPS,
+API are not implemented. Versioning does not implement MFA Delete or lifecycle
+rules, and there is no `CopyObject`. TLS is not provided; use a reverse proxy for HTTPS,
 and do not expose the plaintext listener directly to untrusted networks.
 
 Broader compatibility would require protocol tests against intended clients,

@@ -73,6 +73,17 @@
             <button id="delete-bucket" class="danger-button" type="button">Delete bucket</button>
           </div>
 
+          <div class="versioning-bar">
+            <div>
+              <p class="eyebrow">VERSIONING</p>
+              <p id="versioning-status" class="versioning-status" data-state="Off">Versioning off</p>
+            </div>
+            <div class="versioning-actions">
+              <button id="enable-versioning" class="quiet-button" type="button">Enable versioning</button>
+              <button id="suspend-versioning" class="quiet-button" type="button" hidden>Suspend versioning</button>
+            </div>
+          </div>
+
           <form id="upload-form" class="upload-box">
             <div class="upload-copy">
               <strong>Upload files</strong>
@@ -107,6 +118,10 @@
           <div class="object-toolbar">
             <h3>Files and folders <span id="object-count" class="count-pill">0</span></h3>
             <div class="object-actions">
+              <label id="versions-toggle" class="toggle" hidden>
+                <input id="show-versions" type="checkbox">
+                <span>Show all versions</span>
+              </label>
               <button id="download-selected" class="quiet-button" type="button" disabled>Download selected</button>
               <button id="delete-selected" class="danger-button" type="button" disabled>Delete selected</button>
               <button id="refresh-objects" class="quiet-button" type="button">Refresh list</button>
