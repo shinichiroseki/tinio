@@ -10,11 +10,8 @@ permissions:
   contents: read
   packages: write
 jobs:
-
   build:
-
     runs-on: ubuntu-latest
-
     steps:
       - uses: actions/checkout@v6
       - name: Log in to the Container registry
@@ -29,7 +26,7 @@ jobs:
         id: meta
         uses: docker/metadata-action@v5
         with:
-          images: ghcr.io/shinichiroseki/tinio
+          images: ghcr.io/tinio
       - uses: actions/checkout@v4
       - name: Build and push Docker image
         uses: docker/build-push-action@v5
